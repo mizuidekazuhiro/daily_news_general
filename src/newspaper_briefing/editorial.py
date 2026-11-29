@@ -10,7 +10,7 @@ import unicodedata
 from .ai_requests import request_batch
 from .evidence import safe_source_text, story_evidence
 from .feeds import Settings, text_key
-from .stories import Article, Story, assess as source_details, independent_origins
+from .stories import OPINION, Article, Story, assess as source_details, independent_origins
 from .summaries import schema_object
 
 
@@ -54,6 +54,7 @@ FORMAT = {
                               r"(?:主な|きょうの)ニュース\s*$", re.I),
     "archive": re.compile(r"^(?:再掲|アーカイブ|過去記事)[ 】:：]|過去記事(?:を)?再掲"),
     "promotion": re.compile(r"^(?:【(?:PR|広告|宣伝)】|プレスリリース配信)|(?:広告|PR)記事$|"
+                            r"[(【\[]\s*(?:PR\s*TIMES|共同通信PRワイヤー|@Press|ValuePress!?)[)】\]]\s*$|"
                             r"(?:限定セール|特別価格).{0,64}(?:開催|販売|キャンペーン)", re.I),
     "reader_column": re.compile(r"[|｜](?:投稿欄|読者の声|イイミミ)$"),
 }
@@ -76,7 +77,9 @@ def classify(articles: list[Article]) -> tuple[list[Article], list[dict]]:
     for article in articles:
         title = unicodedata.normalize("NFKC", article.title)
         reason = next((key for key, pattern in FORMAT.items() if pattern.search(title)), "")
-        if reason and (reason == "promotion" or not NEW_DEVELOPMENT.search(title)):
+        if not reason and OPINION.match(title.lstrip(" \\t【〔〈《「[(")):
+            reason = "opinion"
+        if reason and (reason in {"promotion", "opinion"} or not NEW_DEVELOPMENT.search(title)):
             excluded.append({"article_id": article.id, "publisher": article.publisher, "reason": reason})
         else:
             included.append(article)

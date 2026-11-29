@@ -211,6 +211,7 @@ FARE_CHANGE = re.compile(
 )
 UTILITY_CHANGE = re.compile(r"(\d{1,2})月(?:使用分の?|検針分の?)?(?:の)?電気(?:料金|代)[^。]{0,34}?(値下|値上)")
 UTILITY_SCOPE = re.compile(r"全社|大手\s*\d+社|全国")
+NUMBERED_EVENT = re.compile(r"第\s*([0-9][0-9,]*)\s*(号|回)(?!線|車|車両)")
 SUBSIDY_RESUMED = re.compile(r"(?:政府の?)?補助(?:の)?再開|補助(?:の)?復活")
 COUNTRY_ABBREVIATIONS = {"日": "日本", "米": "米国", "英": "英国", "独": "ドイツ", "仏": "フランス",
                          "豪": "オーストラリア", "加": "カナダ", "伊": "イタリア", "蘭": "オランダ",
@@ -287,6 +288,7 @@ class Features:
     animal_urban: bool
     foreign_vehicle_fire: frozenset[tuple[str, str]]
     foreign_localities: frozenset[str]
+    numbered_events: frozenset[tuple[str, str]]
 
 
 def outbreak_signature(title: str, facts: tuple[str, ...]) -> tuple[str, ...]:
@@ -434,11 +436,20 @@ def features(title: str) -> Features:
         animal_key, frozenset(municipalities) | frozenset(ANIMAL_DISTRICT.findall(normalized)) if animal else frozenset(),
         bool(animal and URBAN_SCENE.search(normalized)), fatal_fire,
         frozenset(FOREIGN_LOCALITY.findall(normalized)) if fatal_fire else frozenset(),
+        frozenset((number.replace(",", ""), kind) for number, kind in NUMBERED_EVENT.findall(normalized)),
     )
 
 
 def disjoint_known(first: frozenset, second: frozenset) -> bool:
     return bool(first and second and first.isdisjoint(second))
+
+
+def distinct_numbered_events(left: Features, right: Features) -> bool:
+    if not left.numbered_events or not right.numbered_events:
+        return False
+    return any(disjoint_known({number for number, kind in left.numbered_events if kind == mark},
+                              {number for number, kind in right.numbered_events if kind == mark})
+               for mark in ("号", "回"))
 
 
 def conflicting(left: Features, right: Features) -> bool:
@@ -462,6 +473,7 @@ def conflicting(left: Features, right: Features) -> bool:
                 (left.diplomatic_signing != right.diplomatic_signing or disjoint_known(left.diplomatic_fields, right.diplomatic_fields)))
             or disjoint_known(left.animal_districts, right.animal_districts)
             or disjoint_known(left.foreign_localities, right.foreign_localities)
+            or distinct_numbered_events(left, right)
             or (left.road_incident and right.road_incident and left.road_incident != right.road_incident)
             or (left.rail_incident and right.rail_incident and left.rail_incident[0] != right.rail_incident[0])
             or (left.censure_target and right.censure_target and left.censure_target != right.censure_target)

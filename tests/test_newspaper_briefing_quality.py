@@ -432,3 +432,29 @@ def test_foreign_vehicle_fire_requires_compatible_localities():
     separate = stories.features("ルメリア・ミオネで燃料トラックの交通事故、炎上して30人死亡")
     assert stories.similarity(early, matching) > 0
     assert stories.conflicting(early, separate)
+
+
+def test_press_release_credit_and_opinion_do_not_take_news_slots(settings):
+    from src.newspaper_briefing import editorial
+
+    titles = [
+        ("commercial", "受給額の全国ランキングを発表（PR TIMES）"),
+        ("editorial", "〈社説〉生活道路の事故を減らすために"),
+        ("genuine", "政府が交通安全計画を正式決定、新聞社説でも議論"),
+    ]
+    rows = [observation(settings, {"id": key, "publisher": "asahi", "headline": title, "minutes": 30})
+            for key, title in titles]
+    included, excluded = editorial.classify(stories.deduplicate(rows, settings, END))
+    assert [article.title_record.guid for article in included] == ["genuine"]
+    assert {item["reason"] for item in excluded} == {"promotion", "opinion"}
+
+
+def test_numbered_documents_and_meetings_keep_their_event_identity():
+    a = stories.features("北浜市が防災委員会の第102号議案を発表")
+    alias = stories.features("北浜市 防災委員会の第102号議案を発表")
+    b = stories.features("北浜市が防災委員会の第103号議案を発表")
+    assert stories.similarity(a, alias) >= 0.8
+    assert stories.similarity(a, b) == 0
+    continuing = stories.features("北浜市で国道第102号線の規制が続く")
+    reopening = stories.features("北浜市 国道第102号線の通行止めを解除")
+    assert not continuing.numbered_events and not reopening.numbered_events
