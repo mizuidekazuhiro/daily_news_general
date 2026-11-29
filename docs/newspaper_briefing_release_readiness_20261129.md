@@ -13,18 +13,24 @@
 
 プレビューの取得・再生・照合には、既存のローカル設定と用途別のソースポリシーを使った。11月29日の取得は14時50分締切の検証で、定時の18時版の集計には使っていない。プレビューのメールとNotionの状態は `preview`。補足資料は使用を許可された事実と出典だけを本文に使った。掲載した国内外の文書の２件は外部AI入力を無効にしている。 [外務省の資料](https://www.mofa.go.jp/mofaj/press/kaiken/kaikenit_000001_00159.html) · [中国運輸局の資料](https://wwwtb.mlit.go.jp/chugoku/content/000384750.pdf)
 
-広告配信元が明示された記事、社説などの意見記事を候補の診断で識別する。回次・資料番号が明記された別件は、見出しの類似だけで統合しない。実装後のオフラインテスト449件はすべて成功した。
+広告配信元が明示された記事、社説などの意見記事を候補の診断で識別する。回次・資料番号が明記された別件は、見出しの類似だけで統合しない。実装後のオフラインテスト450件はすべて成功した。
 
 新しい取得経路は今回の設定に追加していない。財務省のRSSは取得と利用条件を確認した。首相官邸と厚生労働省のRSSにはメールマガジン等への再利用を禁じる個別条件がある。 [財務省RSS案内](https://www.mof.go.jp/about_mof/rss/index.html) · [財務省利用条件](https://www.mof.go.jp/about_mof/notice/index.html) · [首相官邸RSS案内](https://www.kantei.go.jp/rss.html) · [厚生労働省RSS案内](https://www.mhlw.go.jp/rss/)
 
 ## 実モデル確認
 
-GitHub Actionsに `OPENAI_API_KEY` が登録されており、構成されたモデルは `gpt-4o-mini`。手元のプロセスには既存の鍵が渡されていない。以前のAI検証ワークフローは旧コミットの検証結果で、新版の編集評価と複数事実を返す要約スキーマは新しいコードで確認する必要がある。
+GitHub Actionsの検証専用ブランチで、登録済みの `gpt-4o-mini` を使い、通常の配信用プレビューを合成入力で実行した。初回は編集評価72件のうち8件でID検証に失敗した。記事ごとに根拠IDの選択肢をスキーマで制約し、検証後に元の事実IDを復元するよう修正した。別記事のIDと記事評価の欠落を拒否する回帰テストを追加した。 [初回の検証記録](https://github.com/mizuidekazuhiro/daily_news_general/actions/runs/46248392725) · [構造化出力の公式仕様](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses)
 
-合成入力で通常の配信用プレビューを動かし、イベント照合・編集評価・要約の各状態、HTTP呼び出し数、入力・出力トークン、経過時間、出典、配信遮断を確認する。公開リポジトリ側に渡す実行データは合成入力と数値診断に限る。ソースポリシーやアーカイブの実データ、認証値は出力に含めない。
+| 確認項目 | 修正版の結果 |
+| --- | --- |
+| 合成入力と配信用プレビュー | 19媒体、1,117候補、30件掲載。一次情報の引用を確認 |
+| イベント照合・編集評価・要約 | 3段階とも成功。3組を照合し、72件を評価。応答検証エラー0件 |
+| API利用 | 13リクエスト、入力27,864トークン、出力4,923トークン |
+| 処理時間 | 本文生成まで74.66秒。依存関係のインストールを含むジョブは1分29秒 |
+| 配信 | メール・Notionとも `preview` |
 
-本番移行の判定では、既存の15分枠で通常の配信用プレビューが完了し、3つのAI段階と出典の復元が成功することを確認する。公開リポジトリ上で検証専用ブランチを使う場合は、前回の外部push禁止の例外として、そのブランチのpushと検証実行に限った許可を得る。
+**移行判定は合格。** 実データの取得と一次情報の反映はローカルで確認し、実モデルは合成入力で確認した。15分枠と、出典の復元・配信遮断の条件を満たした。検証した実装コミットは `cdd1253bd7cdfac3119e7f88848a8cd332e49b44`。本番反映に際しては[品質レビューの切り戻し手順](newspaper_briefing_quality_review_20261129.md#移行判定と切り戻し)を参照する。今回の本番変更、本番実行、実配信は0件。 [合格した検証記録](https://github.com/mizuidekazuhiro/daily_news_general/actions/runs/46248976942)
 
 ## 保存先
 
-`artifacts/newspaper_briefing/readiness-20261129/` の `live-baseline`、`live-replayed`、`licensed-replay`、`licensed-replay.json` が今回のローカル結果。実データのアーカイブと各種設定はローカルのまま扱う。11月26〜28日の比較、通常の朝夕再生コマンド、切り戻し手順は[品質レビュー](newspaper_briefing_quality_review_20261129.md)を参照。
+`artifacts/newspaper_briefing/readiness-20261129/` の `live-baseline`、`live-replayed`、`licensed-replay`、`licensed-replay.json` が今回のローカル結果。`github-46248392725/result.json` と `github-46248976942/result.json` に実モデルの集計結果を保存した。実データのアーカイブと各種設定はローカルに保存した。11月26〜28日の比較、通常の朝夕再生コマンド、切り戻し手順は[品質レビュー](newspaper_briefing_quality_review_20261129.md)を参照。
