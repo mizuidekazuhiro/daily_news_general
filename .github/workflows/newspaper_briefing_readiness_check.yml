@@ -1,0 +1,41 @@
+name: Newspaper briefing isolated model readiness
+
+on:
+  push:
+    branches: ['codex/newspaper-briefing-readiness-ai-20261129']
+    paths:
+      - '.github/workflows/newspaper_briefing_readiness_check.yml'
+      - 'scripts/newspaper_briefing_readiness_check.py'
+      - 'src/newspaper_briefing/**'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'mizuidekazuhiro/daily_news_general' && github.ref == 'refs/heads/codex/newspaper-briefing-readiness-ai-20261129'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Verify production AI contracts using synthetic inputs without delivery
+        env:
+          NEWSPAPER_BRIEFING_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          NEWSPAPER_BRIEFING_OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          OPENAI_REQUEST_TIMEOUT_SECONDS: '45'
+          OPENAI_MAX_RETRIES: '0'
+        run: python -m scripts.newspaper_briefing_readiness_check
+      - name: Retain only aggregate diagnostics
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: newspaper-briefing-readiness-metrics
+          path: ${{ runner.temp }}/newspaper-briefing-readiness/result.json
+          retention-days: 3
+          if-no-files-found: error
