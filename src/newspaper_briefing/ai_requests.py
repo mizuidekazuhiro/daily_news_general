@@ -1,18 +1,36 @@
 """Use the shared structured client while keeping validation logs free of feed data."""
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 
 VALIDATION_CODES = {
     "event_pair_ids", "event_pair_shape", "unsupported_event_anchor", "model_refusal",
     "summary_evidence_count", "summary_sections", "summary_story_ids", "unknown_summary_evidence",
-    "response_not_completed", "schema",
+    "response_not_completed", "schema", "editorial_shape", "editorial_ids",
+    "quality_pair_shape", "quality_pair_ids",
 }
 
 
-def request_batch(client, model, *, phase, prompt, payload, schema, validate, max_output_tokens):
+def briefing_client():
+    key = os.getenv("NEWSPAPER_BRIEFING_OPENAI_API_KEY", "").strip()
+    model = os.getenv("NEWSPAPER_BRIEFING_OPENAI_MODEL", "").strip()
+    if key and model:
+        try:
+            from src.openai_json_client import OpenAIJsonClient
+
+            return OpenAIJsonClient(key), model
+        except Exception:
+            pass
+    return None, model
+
+
+def request_batch(client, model, *, phase, prompt, payload, schema, validate, max_output_tokens, deadline=None):
+    if deadline is not None and monotonic() >= deadline:
+        return None, "budget_exhausted"
     with TemporaryDirectory(prefix="newspaper-briefing-ai-") as folder:
         path = Path(folder) / "response.json"
         try:

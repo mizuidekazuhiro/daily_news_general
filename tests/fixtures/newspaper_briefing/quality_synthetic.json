@@ -1,0 +1,80 @@
+{
+  "kind": "合成フィクスチャ。地名・報道・配信を再現したものではない。",
+  "morning": "2026-11-24T08:00:00+09:00",
+  "evening": "2026-11-24T18:00:00+09:00",
+  "articles": [
+    {
+      "id": "road-a",
+      "publisher": "asahi",
+      "headline": "12台多重事故、10人けが 青空県白波町の県道",
+      "minutes": 90,
+      "event": "road"
+    },
+    {
+      "id": "road-b",
+      "publisher": "nikkei",
+      "headline": "青空・白波町の県道で車12台が絡む玉突き事故、10人が負傷",
+      "minutes": 80,
+      "event": "road"
+    },
+    {
+      "id": "road-other",
+      "publisher": "kobe",
+      "headline": "晴海県東浜町の県道で12台が絡む事故、10人けが",
+      "minutes": 83,
+      "event": "road-other"
+    },
+    {
+      "id": "tax",
+      "publisher": "jiji",
+      "headline": "政府が所得税の基礎控除を見直す方針、手続きは来年度に",
+      "minutes": 105,
+      "event": "tax"
+    },
+    {
+      "id": "trade",
+      "publisher": "mainichi",
+      "headline": "多国間の経済連携協定、加盟交渉を正式に開始",
+      "minutes": 110,
+      "event": "trade"
+    },
+    {
+      "id": "disaster",
+      "publisher": "kahoku",
+      "headline": "強い地震で3県の沿岸に大津波警報、20万人に避難指示",
+      "minutes": 62,
+      "event": "disaster"
+    },
+    {
+      "id": "sport",
+      "publisher": "asahi",
+      "headline": "動画で見る 国際選手権、白波クラブが初優勝",
+      "minutes": 52,
+      "event": "sport"
+    },
+    {
+      "id": "gallery",
+      "publisher": "jiji",
+      "headline": "往年の海外ロックバンドを振り返る 写真特集",
+      "minutes": 35,
+      "exclude": "photo_gallery"
+    },
+    {
+      "id": "digest",
+      "publisher": "nhk",
+      "headline": "NHK Pickup NEWS",
+      "minutes": 22,
+      "exclude": "news_digest"
+    }
+  ],
+  "updates": [
+    {
+      "id": "road-a",
+      "publisher": "asahi",
+      "headline": "青空県白波町の県道で多重事故、負傷者12人に",
+      "minutes": 45,
+      "event": "road",
+      "updated": true
+    }
+  ]
+}

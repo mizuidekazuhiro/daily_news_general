@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 from difflib import SequenceMatcher
 import hashlib
 import math
@@ -141,6 +142,7 @@ EVENT_TYPES = {
     "court": r"判決|提訴|訴訟|裁判|最高裁|地裁",
     "sport": r"優勝|準優勝|決勝|選手権|リーグ戦|大相撲",
     "discovery": r"世界初|新種|新物質|観測成功|実験成功",
+    "animal_incident": r"(?:イノシシ|クマ|熊|サル|野犬|シカ).{0,32}(?:襲|けが|負傷)",
     "decision": r"可決|採決|法案|施行|閣議決定|正式決定",
 }
 LOCATIONS = re.compile(
@@ -195,7 +197,46 @@ ROAD = re.compile(r"([一-龯々ァ-ヺ]{2,10})道(?=[ 、]|通行止め|で|の
 ROAD_SECTION = re.compile(r"([一-龯々ァ-ヺA-Z0-9]+(?:IC|JCT))\s*[―‐−ー～~－–—-]\s*"
                           r"([一-龯々ァ-ヺA-Z0-9]+(?:IC|JCT))\s*(?:[(（]|間の)(上り|下り|上下線)(?:線)?(?:[)）]|が|で|$)")
 CENSURE_TARGET = re.compile(r"(?<![一-龯々])([一-龯々]{1,4})(?:文科相|文部科学相|大臣|担当相)"
-                            r"(?:への|の|に対する)?(?=問責決議案)")
+                            r"(?:への|の|に対する)?(?=\s*問責(?:決議)?(?:案|を))")
+CENSURE_RESULT = re.compile(r"問責(?:決議)?(?:案)?\s*(?:を\s*)?(否決|可決)")
+CENSURE_RESULT_PERSON = re.compile(r"問責(?:決議)?(?:案)?(?:を)?(?:否決|可決)の([一-龯々]{1,4})氏")
+CENSURE_BILL = re.compile(r"([一-龯々ァ-ヺー]{2,12})(?:の)?法案")
+ACCORD_NAME = re.compile(r"(?<![A-Za-z0-9])([A-Z]{3,8}|[一-龯々ァ-ヺー]{2,14}(?:協定|条約))(?![A-Za-z0-9])")
+ACCESSION = re.compile(r"加盟(?:交渉|協議)\s*(?:を|の)?\s*(?:正式(?:に)?\s*)?開始(?!へ|か|なら|見通し|を目指)")
+APPLICANTS = re.compile(r"(?:[A-Z]{2,8}|[一-龯々ァ-ヺー]{2,12})(?=(?:など)?との?加盟)")
+APPLICANT_COUNT = re.compile(r"(\d+)(?:カ|か|ヵ|箇)国(?:と|の)")
+FARE_CHANGE = re.compile(
+    r"([一-龯々ァ-ヺー]{2,12}(?:鉄道|バス|交通))(?:、|の|が|は|\s)\s*[^。]{0,28}?"
+    r"一律\s*(\d+)円(?:の)?(値上げ|値下げ)"
+)
+UTILITY_CHANGE = re.compile(r"(\d{1,2})月(?:使用分の?|検針分の?)?(?:の)?電気(?:料金|代)[^。]{0,34}?(値下|値上)")
+UTILITY_SCOPE = re.compile(r"全社|大手\s*\d+社|全国")
+SUBSIDY_RESUMED = re.compile(r"(?:政府の?)?補助(?:の)?再開|補助(?:の)?復活")
+COUNTRY_ABBREVIATIONS = {"日": "日本", "米": "米国", "英": "英国", "独": "ドイツ", "仏": "フランス",
+                         "豪": "オーストラリア", "加": "カナダ", "伊": "イタリア", "蘭": "オランダ",
+                         "中": "中国", "韓": "韓国", "露": "ロシア", "印": "インド", "比": "フィリピン"}
+COUNTRY_SHORT = "|".join(COUNTRY_ABBREVIATIONS)
+COUNTRY_TERM = re.compile(rf"(?<![一-龯々])({COUNTRY_SHORT})(?:国|州)?(?=と|が|[ ・、]|$)"
+                          r"|([ァ-ヺー]{3,})(?:諸島|共和国)?"
+                          r"(?=(?:と|が|の|も|・|\s|、|$))")
+DIPLOMATIC_SIGNING = re.compile(r"(条約|協定|覚書)(?:に|を)?(?:正式に)?署名(?!へ|か|に(?:注文|反発|抗議|批判|懸念))")
+TREATY_FIELDS = re.compile(r"安全保障|安保|通商|貿易|防衛|租税|投資|司法")
+ANIMAL_ATTACK = re.compile(r"(イノシシ|クマ|熊|サル|野犬|シカ|オオカミ).{0,24}(?:襲|突進)")
+ANIMAL_DISTRICT = re.compile(r"[・、]\s*([一-龯々]{2,6})(?=(?:の)?市街地|区内|市内)")
+URBAN_SCENE = re.compile(r"市街地|路上|店舗|住宅街|商店街")
+FOREIGN_CRASH = re.compile(r"([ァ-ヺー]{3,})(?=(?:・|で(?:事故|車|トラック|交通事故)|[ 　]+[ァ-ヺー]{3,}))")
+FOREIGN_LOCALITY = re.compile(r"[ァ-ヺー]{3,}[・ ]([ァ-ヺー]{2,})(?=で|近郊|周辺|の人口密集地)")
+FUEL = re.compile(r"燃料|石油|ガソリン|軽油|タンクローリー")
+VEHICLE_FIRE = re.compile(r"炎上|火災|燃え")
+VEHICLE_CRASH = re.compile(r"交通事故|衝突|横転|追突|(?:車|トラック).{0,18}事故")
+DEATHS = re.compile(r"(\d+)人(?:が)?死亡")
+MULTI_COLLISION = re.compile(r"多重(?:衝突|事故)|玉突き(?:衝突|事故)|\d+台(?:が|の)?絡(?:む|んだ|み)(?:交通)?事故")
+VEHICLES = re.compile(r"(\d+)\s*台(?=(?:が|の)?(?:絡|多重|玉突き)|[、。]|$)")
+COLLISION_INJURIES = re.compile(r"(?:負傷者|けが人)(?:は|が)?\s*(\d+)人|(\d+)人(?:が)?(?:けが|負傷|重軽傷|重傷|軽傷)")
+ROAD_CLASS = re.compile(r"国道|県道|都道|府道|道道|市道|高速道路|自動車道")
+NAMED_ROAD = re.compile(r"(?:国道|県道|都道|府道|道道|市道)\s*\d+号(?:線)?|[一-龯々ァ-ヺ]{2,10}自動車道")
+COLLISION_TOWN = re.compile(r"[都府県・]\s*([一-龯々]{1,6}[市町村区])(?=で|の|に|付近|[ 、・]|$)")
+COLLISION_TIME = re.compile(r"((?:午前|午後)?\d{1,2}時(?:\d{1,2}分)?)(?:ごろ|頃|に)(?:の)?(?=[、\s]|[車乗大多玉追衝]|$)")
 CONDITIONAL = re.compile(r"訓練|誤報|シミュレーション|の想定|の場合|との想定|もしも|仮に|フィクション")
 
 
@@ -221,6 +262,8 @@ class Features:
     rail_incident: tuple[str, ...]
     road_incident: tuple[str, ...]
     censure_target: str
+    censure_result: str
+    censure_context: frozenset[str]
     fire_roundup: bool
     outage: str
     outage_regions: frozenset[str]
@@ -228,6 +271,22 @@ class Features:
     outbreak: tuple[str, ...]
     attack: tuple[str, ...]
     attack_targets: frozenset[str]
+    multi_collision: bool
+    collision_roads: frozenset[str]
+    collision_road_classes: frozenset[str]
+    collision_vehicles: frozenset[str]
+    collision_injuries: frozenset[str]
+    accession_accord: str
+    accession_applicants: frozenset[str]
+    accession_count: str
+    charge_change: tuple[str, ...]
+    diplomatic_signing: tuple[str, ...]
+    diplomatic_fields: frozenset[str]
+    animal_attack: tuple[str, ...]
+    animal_districts: frozenset[str]
+    animal_urban: bool
+    foreign_vehicle_fire: frozenset[tuple[str, str]]
+    foreign_localities: frozenset[str]
 
 
 def outbreak_signature(title: str, facts: tuple[str, ...]) -> tuple[str, ...]:
@@ -253,6 +312,21 @@ def attack_signature(title: str, facts: tuple[str, ...]) -> tuple[str, ...]:
     return capital.group(1).removesuffix("国"), actor.group(1) or actor.group(2), *impacts
 
 
+def diplomatic_signature(text: str) -> tuple[tuple[str, ...], frozenset[str]]:
+    signing = DIPLOMATIC_SIGNING.search(text)
+    if not signing:
+        return (), frozenset()
+    parties = set()
+    leading = text[:signing.start()]
+    for short, name in COUNTRY_TERM.findall(leading):
+        parties.add(COUNTRY_ABBREVIATIONS[short] if short else name)
+    parties.update(country for country in COUNTRY_ABBREVIATIONS.values() if country in leading)
+    parties.difference_update({"ニュース", "パートナー", "メディア"})
+    fields = frozenset("安全保障" if word == "安保" else word for word in TREATY_FIELDS.findall(text))
+    return ((signing.group(1), *sorted(parties)), fields) if len(parties) == 2 else ((), frozenset())
+
+
+@lru_cache(maxsize=8192)
 def features(title: str) -> Features:
     text = title_text(title)
     normalized = unicodedata.normalize("NFKC", title)
@@ -264,7 +338,12 @@ def features(title: str) -> Features:
     prefectures = frozenset(match.group(1) for match in prefecture_matches)
     locations.extend(town.group(1) for match in prefecture_matches
                      if (town := PREFECTURE_MUNICIPALITY.match(normalized, match.end())))
-    municipalities = [place.removesuffix("市") for place in locations if place[-1] in "市町村区"]
+    multi_collision = bool(MULTI_COLLISION.search(normalized) and not CONDITIONAL.search(normalized))
+    if multi_collision:
+        kinds |= {"collision"}
+        locations.extend(COLLISION_TOWN.findall(normalized))
+    municipalities = [place.removesuffix("市") for place in locations if place[-1] in "市町村区"
+                      and place not in prefectures]
     market = MARKET_LEAD.search(normalized)
     moves = EXECUTIVE_MOVE.findall(normalized) if not market and EXECUTIVE_ROLE.search(normalized) else []
     venues = ACCESS_VENUE.findall(normalized) if PUBLIC_ACCESS.search(normalized) else []
@@ -301,25 +380,60 @@ def features(title: str) -> Features:
     road, segment = ROAD.search(normalized), ROAD_SECTION.search(normalized)
     road_key = (road.group(1).removesuffix("自動車"), *sorted(segment.groups()[:2]), segment.group(3)) if (
         road and segment and "通行止め" in normalized) else ()
-    censure = CENSURE_TARGET.search(normalized)
+    censure = CENSURE_TARGET.search(normalized) or CENSURE_RESULT_PERSON.search(normalized)
+    censure_result = CENSURE_RESULT.search(normalized)
+    censure_context = {re.sub(r"(?:改正|減税|増税|廃止|新設)$", "", name)
+                       for name in CENSURE_BILL.findall(normalized)} if censure_result else set()
+    accession = ACCESSION.search(normalized)
+    accord = ACCORD_NAME.search(normalized[:accession.start()]) if accession else None
+    applicant_count = APPLICANT_COUNT.search(normalized) if accord else None
+    applicants = set(APPLICANTS.findall(normalized)) - {"カ国", "か国", "ヵ国", "箇国"} if accord else set()
+    fare, utility = FARE_CHANGE.search(normalized), UTILITY_CHANGE.search(normalized)
+    charge_change = ("fare", *fare.groups()) if fare else (
+        ("electricity", *utility.groups()) if utility and UTILITY_SCOPE.search(normalized)
+        and SUBSIDY_RESUMED.search(normalized) else ()
+    )
+    diplomatic, diplomatic_fields = diplomatic_signature(normalized)
+    animal = ANIMAL_ATTACK.search(normalized)
+    animal_name = animal.group(1).replace("熊", "クマ") if animal else ""
+    injured = {a or b for a, b in COLLISION_INJURIES.findall(normalized)}
+    animal_key = (animal_name, next(iter(injured))) if animal and len(injured) == 1 else ()
+    fatal_fire = frozenset((place, number) for place in FOREIGN_CRASH.findall(normalized)
+                           for number in DEATHS.findall(normalized) if int(number) >= 10) if (
+        FUEL.search(normalized) and VEHICLE_FIRE.search(normalized) and VEHICLE_CRASH.search(normalized)
+    ) else frozenset()
     return Features(
         text, grams, kinds,
-        frozenset(locations + cities) | prefectures, frozenset(municipalities + cities),
+        frozenset(locations + cities) | prefectures, frozenset(municipalities) | (frozenset(cities) - prefectures if multi_collision else frozenset(cities)),
         frozenset(EVENT_DATES.findall(normalized)),
         frozenset(ELECTION_KEYS.findall(normalized)), frozenset(re.findall(r"\d{1,3}歳", normalized)),
         frozenset(POLICY_TARGET.findall(normalized)),
         frozenset(tuple(map(int, match)) for match in QUAKE_CLOCK.findall(normalized)) if QUAKE_NOTICE.search(normalized) else frozenset(),
         frozenset("住宅" if prop == "集合住宅" else prop for prop in FIRE_PROPERTY.findall(normalized)) if "fire" in kinds else frozenset(),
-        frozenset(fire_counts), frozenset(INCIDENT_TIME.findall(normalized)),
+        frozenset(fire_counts), frozenset(INCIDENT_TIME.findall(normalized)) | (
+            frozenset(COLLISION_TIME.findall(normalized)) if multi_collision else frozenset()
+        ),
         moves[-1] if moves else "", frozenset(NAMED_PERSON.findall(normalized)) if moves else frozenset(),
         frozenset(re.findall(r"[ァ-ヺー]{4,}", normalized)) if moves else frozenset(),
         frozenset(venue.removeprefix("新") if venue.endswith("城正殿") else venue for venue in venues),
         (station, *victims.groups()) if station and victims else (),
         road_key,
         censure.group(1) if censure else "",
+        censure_result.group(1) if censure_result else "", frozenset(censure_context),
         fire_roundup, outage, prefectures if outage else frozenset(), anniversaries,
         outbreak_signature(normalized, facts) if "感染" in normalized else (),
         attack, frozenset(ATTACK_TARGET.findall(normalized)) if attack else frozenset(),
+        multi_collision,
+        frozenset(text_key(road).removesuffix("線") for road in NAMED_ROAD.findall(normalized)) if multi_collision else frozenset(),
+        frozenset(ROAD_CLASS.findall(normalized)) if multi_collision else frozenset(),
+        frozenset(VEHICLES.findall(normalized)) if multi_collision else frozenset(),
+        frozenset(first or second for first, second in COLLISION_INJURIES.findall(normalized)) if multi_collision else frozenset(),
+        accord.group(1) if accord else "", frozenset(applicants),
+        applicant_count.group(1) if applicant_count else "",
+        charge_change, diplomatic, diplomatic_fields,
+        animal_key, frozenset(municipalities) | frozenset(ANIMAL_DISTRICT.findall(normalized)) if animal else frozenset(),
+        bool(animal and URBAN_SCENE.search(normalized)), fatal_fire,
+        frozenset(FOREIGN_LOCALITY.findall(normalized)) if fatal_fire else frozenset(),
     )
 
 
@@ -342,9 +456,20 @@ def conflicting(left: Features, right: Features) -> bool:
             or ("fire" in left.types & right.types and left.fire_roundup != right.fire_roundup)
             or (left.outage and right.outage and left.outage != right.outage and "other" in (left.outage, right.outage))
             or disjoint_known(left.outage_regions, right.outage_regions)
+            or disjoint_known(left.collision_roads, right.collision_roads)
+            or (left.charge_change and right.charge_change and left.charge_change != right.charge_change)
+            or (left.diplomatic_signing and right.diplomatic_signing and
+                (left.diplomatic_signing != right.diplomatic_signing or disjoint_known(left.diplomatic_fields, right.diplomatic_fields)))
+            or disjoint_known(left.animal_districts, right.animal_districts)
+            or disjoint_known(left.foreign_localities, right.foreign_localities)
             or (left.road_incident and right.road_incident and left.road_incident != right.road_incident)
             or (left.rail_incident and right.rail_incident and left.rail_incident[0] != right.rail_incident[0])
             or (left.censure_target and right.censure_target and left.censure_target != right.censure_target)
+            or (left.censure_result and right.censure_result and left.censure_result != right.censure_result)
+            or (left.accession_accord and right.accession_accord and (
+                left.accession_accord != right.accession_accord
+                or disjoint_known(left.accession_applicants, right.accession_applicants)
+                or left.accession_count and right.accession_count and left.accession_count != right.accession_count))
             or (left.executive_move and right.executive_move and left.executive_move != right.executive_move)
             or (len(left.ages) == len(right.ages) == 1 and disjoint_known(left.ages, right.ages)))
 
@@ -365,7 +490,41 @@ def outage_scope(items) -> frozenset[str] | None:
     return frozenset.intersection(*regions) if regions else None
 
 
+def collision_match(left: Features, right: Features) -> bool:
+    if not (left.multi_collision and right.multi_collision):
+        return False
+    place = left.municipalities & right.municipalities or (
+        left.places & right.places and left.collision_roads & right.collision_roads)
+    if not place or disjoint_known(left.collision_vehicles, right.collision_vehicles):
+        return False
+    vehicles = left.collision_vehicles & right.collision_vehicles
+    injuries = left.collision_injuries & right.collision_injuries
+    return bool(vehicles and (injuries or left.incident_times & right.incident_times)
+                or injuries and left.collision_road_classes & right.collision_road_classes
+                and (left.collision_vehicles or right.collision_vehicles))
+
+
+def animal_attack_match(left: Features, right: Features) -> bool:
+    if not left.animal_attack or left.animal_attack != right.animal_attack or not left.places & right.places:
+        return False
+    if left.animal_districts & right.animal_districts:
+        return True
+    return bool((left.animal_districts or right.animal_districts) and left.animal_urban and right.animal_urban
+                and int(left.animal_attack[1]) >= 5)
+
+
 def within_event_interval(left: Features, right: Features, delta: timedelta) -> bool:
+    if animal_attack_match(left, right):
+        return abs(delta) <= timedelta(hours=8)
+    if left.foreign_vehicle_fire & right.foreign_vehicle_fire:
+        return abs(delta) <= timedelta(hours=6)
+    if left.diplomatic_signing and right.diplomatic_signing:
+        return abs(delta) <= timedelta(hours=18)
+    if left.multi_collision and right.multi_collision:
+        anchored = left.dates & right.dates and left.incident_times & right.incident_times
+        return abs(delta) <= timedelta(hours=24 if anchored else 6)
+    if left.censure_result and right.censure_result or left.accession_accord and right.accession_accord:
+        return abs(delta) <= timedelta(hours=12)
     if left.rail_incident and right.rail_incident or left.road_incident and right.road_incident:
         return abs(delta) <= timedelta(hours=8)
     if fire_match(left, right):
@@ -382,12 +541,20 @@ def same_named_event(left: Features, right: Features) -> bool:
                  and left.people & right.people and left.katakana_names & right.katakana_names)
     transport = ((left.rail_incident and left.rail_incident == right.rail_incident)
                  or (left.road_incident and left.road_incident == right.road_incident))
-    return bool(transport or (left.censure_target and left.censure_target == right.censure_target)
+    censure = (left.censure_target and left.censure_target == right.censure_target) or (
+        left.censure_result and left.censure_result == right.censure_result
+        and (left.censure_target or right.censure_target) and left.censure_context & right.censure_context
+    )
+    accession = left.accession_accord and left.accession_accord == right.accession_accord
+    charge = left.charge_change and left.charge_change == right.charge_change
+    return bool(transport or censure or accession or charge or animal_attack_match(left, right)
+                or left.foreign_vehicle_fire & right.foreign_vehicle_fire
+                or left.diplomatic_signing and left.diplomatic_signing == right.diplomatic_signing
                 or executive or left.venues & right.venues or left.election & right.election
                 or left.quake_times & right.quake_times or left.fire_anniversaries & right.fire_anniversaries
                 or (left.outbreak and left.outbreak == right.outbreak)
                 or (left.attack and left.attack == right.attack)
-                or fire_match(left, right) or snow_outage_match(left, right))
+                or collision_match(left, right) or fire_match(left, right) or snow_outage_match(left, right))
 
 
 def event_keys(item: Features) -> set[tuple]:
@@ -396,10 +563,21 @@ def event_keys(item: Features) -> set[tuple]:
             for value in values}
     keys.update((kind, value) for kind, value in (("rail", item.rail_incident), ("road", item.road_incident),
                                                   ("censure", item.censure_target), ("outbreak", item.outbreak),
-                                                  ("attack", item.attack)) if value)
+                                                  ("attack", item.attack), ("accession", item.accession_accord),
+                                                  ("charge_change", item.charge_change),
+                                                  ("diplomacy", item.diplomatic_signing)) if value)
+    keys.update(("vehicle_fire", country, count) for country, count in item.foreign_vehicle_fire)
+    if item.animal_attack:
+        keys.update(("animal_incident", place, *item.animal_attack) for place in item.places)
     keys.update(("fire", city, prop, affected) for city in item.municipalities
                 for prop in item.fire_properties for affected in item.casualties)
     keys.update(("fire_anniversary", *anniversary) for anniversary in item.fire_anniversaries)
+    keys.update(("censure_result", item.censure_result, topic) for topic in item.censure_context)
+    if item.multi_collision:
+        keys.update(("multi_collision", locality, count)
+                    for locality in item.municipalities | item.collision_roads for count in item.collision_vehicles)
+        keys.update(("collision_casualty", town, road, count) for town in item.municipalities
+                    for road in item.collision_road_classes for count in item.collision_injuries)
     keys.update(("executive", item.executive_move, name, organization)
                 for name in item.people for organization in item.katakana_names)
     return keys
@@ -408,6 +586,8 @@ def event_keys(item: Features) -> set[tuple]:
 def similarity(left: Features, right: Features) -> float:
     if conflicting(left, right):
         return 0
+    if left.multi_collision and right.multi_collision:
+        return 0.85 if collision_match(left, right) else 0
     if left.text == right.text and len(left.text) >= 8:
         return 1
     if same_named_event(left, right):
@@ -467,7 +647,7 @@ def cluster(articles: list[Article], settings: Settings) -> list[Story]:
                    for other, existing in zip(group, groups[index])):
                 continue
             named_count = sum(same_named_event(item, other) for other in group)
-            if named_count:
+            if named_count and all(same_named_event(item, other) or similarity(item, other) for other in group):
                 named_matches.append((named_count, -index))
                 continue
             scores = [similarity(item, other) for other in group]
@@ -476,7 +656,7 @@ def cluster(articles: list[Article], settings: Settings) -> list[Story]:
         matches.sort(reverse=True)
         chosen = None
         if named_matches:
-            if not item.fire_properties or len(named_matches) == 1:
+            if len(named_matches) == 1 or not (item.fire_properties or item.multi_collision or item.animal_attack or item.foreign_vehicle_fire):
                 chosen = -max(named_matches)[1]
         elif matches and (len(matches) == 1 or matches[0][0] - matches[1][0] > 0.05):
             chosen = matches[0][1]
@@ -526,7 +706,7 @@ def material_facts(title: str) -> tuple[str, ...]:
         facts.extend(f"選挙結果:{text_key(m.group())}" for m in RESULT_FACT.finditer(title))
     for result, pattern in DECISION_FACTS.items():
         for m in re.finditer(pattern, title):
-            if not re.match(r"\s*(?:へ|方針|予定|見通し|か[？?]?$|を目指|を求め|の可能性)", title[m.end():]):
+            if not re.match(r"\s*(?:へ|方針|予定|見通し|か[？?]?$|を目指|を求め|の可能性|する(?:方針|見通し|可能性|予定)|を(?:[」” ]|$))", title[m.end():]):
                 facts.append(f"決定・発表:{result}")
     if CORRECTION.search(title):
         facts.append(f"訂正:{title_text(title)}")
@@ -535,11 +715,11 @@ def material_facts(title: str) -> tuple[str, ...]:
 
 CATEGORIES = (
     ("災害", r"地震|震度|津波|台風|豪雨|洪水|土砂災害|避難指示|線状降水帯|大雨警報|豪雪|噴火|雪.{0,20}停電"),
-    ("スポーツ", r"優勝|選手権|プレーオフ|リーグ戦|W杯|ワールドカップ|大リーグ|大相撲|甲子園|大谷翔平|Jリーグ|フィギュア"),
+    ("スポーツ", r"優勝|選手権|プレーオフ|リーグ戦|W杯|ワールドカップ|大リーグ|大相撲|甲子園|大谷翔平|Jリーグ|フィギュア|ゴルフ|ボクシング|卓球|野球|契約更改"),
     ("科学", r"宇宙|研究チーム|研究所|天文|新種|気候変動|科学|論文|ワクチン|治験|観測衛星|承認申請"),
-    ("文化", r"世界遺産|文化財|正殿|伝統芸能|展覧会|文学賞|映画|美術|音楽|演劇|歌舞伎|博物館|コンサート|芸術"),
-    ("経済", r"日銀|物価|賃金|円相場|為替|企業|株|決算|利上げ|利下げ|経済|景気|市場|倒産|料金改定|値上げ|原油|有価証券報告書|CEO"),
-    ("国際", r"国連|ICC|紛争|停戦|戦争|米国|米大統領|中国(?!地方|新聞|電力)|ロシア|ウクライナ|イスラエル|ガザ|韓国|EU|NATO"),
+    ("文化", r"世界遺産|文化財|正殿|伝統芸能|展覧会|文学賞|映画|美術|音楽|演劇|歌舞伎|博物館|コンサート|芸術|合唱"),
+    ("経済", r"日銀|物価|賃金|円相場|為替|企業|株|決算|利上げ|利下げ|経済|景気|市場|倒産|料金改定|値上げ|値下げ|値下がり|関税|原油|有価証券報告書|CEO"),
+    ("国際", r"国連|ICC|紛争|停戦|戦争|米国|米大統領|中国(?!地方|新聞|電力|やまなみ|自動車道)|ロシア|ウクライナ|イスラエル|ガザ|韓国|EU|NATO|加盟交渉|通商協定|経済連携協定"),
     ("政治", r"国会|政府|首相|大臣|閣議|参院|衆院|選挙|知事選|市長選|補選|法案|議会|外交|内閣|与党|野党"),
 )
 # Each tier requires a consequence stated in the feed, such as a warning, service change or enacted decision.

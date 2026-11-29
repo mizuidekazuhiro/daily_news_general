@@ -8,7 +8,7 @@ import os
 import re
 
 from .ai_requests import request_batch
-from .evidence import reference
+from .evidence import reference, safe_source_text
 from .feeds import Observation, Settings, text_key
 from .stories import Features, Story, conflicting, features, outage_scope, title_text, within_event_interval
 from .summaries import schema_object
@@ -43,7 +43,8 @@ def event_pairs(stories: list[Story], settings: Settings) -> dict[str, tuple[Can
     available = {}
     for index, story in enumerate(stories):
         for article in story.articles:
-            record = next((o for o in article.records if (ref := reference(o, settings)) and ref["ai"]), None)
+            record = next((o for o in article.records if safe_source_text(o.title)
+                           and (ref := reference(o, settings)) and ref["ai"]), None)
             if record is not None:
                 signature = features(record.title)
                 if signature.grams and not signature.fire_roundup:
@@ -155,11 +156,7 @@ def refine(stories: list[Story], settings: Settings, enabled: bool) -> tuple[lis
     if not reviewed:
         return stories, status | {"state": failure}
 
-    declined = defaultdict(set)
-    for pid, (left, right) in pairs.items():
-        if pid not in confirmed:
-            declined[left.index].add(right.index)
-            declined[right.index].add(left.index)
+    edges = {frozenset((left.index, right.index)) for pid, (left, right) in pairs.items() if pid in confirmed}
     members = {index: {index} for index in range(len(stories))}
     owners = list(range(len(stories)))
     groups = list(stories)
@@ -168,7 +165,7 @@ def refine(stories: list[Story], settings: Settings, enabled: bool) -> tuple[lis
         if pid not in confirmed:
             continue
         first, second = sorted(owners[candidate.index] for candidate in pair)
-        if first == second or any(declined[index] & members[second] for index in members[first]):
+        if first == second or any(frozenset((a, b)) not in edges for a in members[first] for b in members[second]):
             continue
         left = [(features(article.title), article.published_at) for article in groups[first].articles]
         right = [(features(article.title), article.published_at) for article in groups[second].articles]

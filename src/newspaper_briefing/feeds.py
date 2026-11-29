@@ -24,6 +24,7 @@ JST = timezone(timedelta(hours=9), "JST")
 GOOGLE_HOST = "news.google.com"
 LOCALE = {"hl": "ja", "gl": "JP", "ceid": "JP:ja"}
 SCORE_KEYS = ("impact", "breadth", "recency", "editorial")
+EDITORIAL_WEIGHTS = {"impact": 35, "scope": 25, "change": 20, "urgency": 10, "recency": 5, "breadth": 5}
 WIRE_GROUPS = {
     "共同通信": "kyodo", "共同": "kyodo", "時事通信": "jiji", "時事": "jiji",
     "ロイター": "reuters", "AP通信": "ap", "AFP": "afp",
@@ -161,6 +162,9 @@ class Settings:
     max_supplemental_feeds: int
     search_cap_hint: int
     grants: Grants = field(default_factory=dict)
+    editorial_weights: dict[str, int] = field(default_factory=lambda: dict(EDITORIAL_WEIGHTS))
+    event_pair_budget: int = 120
+    editorial_story_budget: int = 72
 
     def description_permitted(self, feed: Feed, *uses: str) -> bool:
         return (feed.kind in {"official", "editorial"}
@@ -199,7 +203,18 @@ def load_settings(path: Path, policy_path: Path | None = None) -> Settings:
     if set(weights) != set(SCORE_KEYS) or any(type(n) is not int or n < 0 for n in weights.values()) or sum(weights.values()) != 100:
         raise ValueError("配点は非負の整数で合計100点にしてください")
     collection = {key: value for key, value in raw["collection"].items() if key != "max_articles"}
-    settings = Settings(publishers, feeds, weights, grants=read_policy(policy_path), **collection)
+    quality = raw.get("quality", {})
+    editorial = quality.get("weights", EDITORIAL_WEIGHTS)
+    if (set(editorial) != set(EDITORIAL_WEIGHTS) or any(type(n) is not int or n < 0 for n in editorial.values())
+            or sum(editorial.values()) != 100):
+        raise ValueError("品質評価の配点は非負の整数で合計100点にしてください")
+    budgets = {"event_pair_budget": (120, 240), "editorial_story_budget": (72, 144)}
+    budget_values = {name: quality.get(name, default) for name, (default, _) in budgets.items()}
+    if any(type(value) is not int or not 0 <= value <= budgets[name][1]
+           for name, value in budget_values.items()):
+        raise ValueError("品質評価のAI予算が範囲外です")
+    settings = Settings(publishers, feeds, weights, grants=read_policy(policy_path),
+                        editorial_weights=dict(editorial), **budget_values, **collection)
     if not (0 < settings.timeout <= 60 and 0 <= settings.retries <= 3 and 1 <= settings.workers <= 12
             and 0 <= settings.max_supplemental_feeds <= 12
             and settings.search_cap_hint > 0):

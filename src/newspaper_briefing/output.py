@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from .editions import COLLECTION_FAILED, GROUPS
 from .feeds import GOOGLE_HOST, Settings, host, timestamp, url_key
 from .stories import title_text
-from .summaries import SECTIONS
+from .summaries import DISPLAY_SECTIONS as SECTIONS
 
 
 def source_row(article, settings: Settings) -> dict:
@@ -45,6 +45,7 @@ def story_row(row: dict, settings: Settings, popularity: list) -> dict:
         "fire_roundup": row["fire_roundup"],
         "update": "", "update_evidence": [],
         "sources": [source_row(a, settings) for a in ordered], "publisher_popularity": popular,
+        "editorial": row.get("editorial", {}), "event_context": row.get("event_context", {}),
     }
 
 
