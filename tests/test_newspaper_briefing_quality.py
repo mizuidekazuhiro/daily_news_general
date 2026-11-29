@@ -133,7 +133,7 @@ class RecordedModel:
     def __init__(self, decide=None):
         self.decide = decide
         self.calls = Counter()
-        self.sent_fact_ids = set()
+        self.sent_editorial_values = set()
 
     def generate_structured_json(self, *, user_prompt, schema, system_prompt, **options):
         from jsonschema import Draft202012Validator
@@ -146,8 +146,8 @@ class RecordedModel:
         if kind == "decisions":
             response = {"decisions": [self.pair(item) for item in inputs]}
         elif kind == "assessments":
-            self.sent_fact_ids.update(f["id"] for item in inputs for f in item["facts"])
-            response = {"assessments": [self.assess(item) for item in inputs]}
+            self.sent_editorial_values.update(f["value"] for item in inputs for f in item["facts"])
+            response = {"assessments": {item["id"]: self.assess(item) for item in inputs}}
         else:
             response = {"stories": {
                 item["id"]: {key: [f["id"] for f in item["facts"] if f["section"] == key][:2]
@@ -165,14 +165,13 @@ class RecordedModel:
 
     @staticmethod
     def assess(item):
-        from src.newspaper_briefing.editorial import EDITORIAL_AXES, MODEL_REASONS, signals
+        from src.newspaper_briefing.editorial import EDITORIAL_AXES, signals
 
-        grades = {"id": item["id"]}
+        grades = {}
         for key in EDITORIAL_AXES:
             ranked = [(signals(f).get(key, (0, ""))[0], f["id"]) for f in item["facts"]]
             level, fact_id = max(ranked)
-            grades[key] = ({"level": level, "reason": MODEL_REASONS[key], "evidence_id": fact_id}
-                           if level else {"level": 0, "reason": "unknown", "evidence_id": ""})
+            grades[key] = {"level": level, "evidence_id": fact_id if level else ""}
         return grades
 
 
@@ -284,7 +283,7 @@ def test_licensed_primary_can_rank_an_event_without_external_ai_permission(setti
     assert supplied["editorial"]["evidence"]["primary"] == 6
     assert "三つの市" in sections["background"]["text"] and len(sections["why"]["fact_ids"]) == 2
     assert supplied["score_parts"]["impact"]["level"] == 4
-    assert mock.sent_fact_ids.isdisjoint({f["id"] for f in evidence.verified_document(doc, settings, END)})
+    assert mock.sent_editorial_values.isdisjoint({f["value"] for f in evidence.verified_document(doc, settings, END)})
     assert mock.calls["assessments"] == mock.calls["stories"] == 1
     diagnostics = json.loads((folder / "diagnostics.json").read_text(encoding="utf-8"))
     assert diagnostics["editorial"]["review"]["state"] == report["ai_state"] == "ok"
@@ -461,3 +460,31 @@ def test_numbered_documents_and_meetings_keep_their_event_identity():
     continuing = stories.features("北浜市で国道第102号線の規制が続く")
     reopening = stories.features("北浜市 国道第102号線の通行止めを解除")
     assert not continuing.numbered_events and not reopening.numbered_events
+
+
+
+def test_editorial_schema_allows_only_facts_from_the_assessed_story():
+    from jsonschema import Draft202012Validator
+
+    from src.newspaper_briefing import editorial
+
+    fact = {"id": "persistent-source-fact", "value": "広い地域で大規模断水", "field": "見出し"}
+    inputs = {"r1": {"r1f1": fact}, "r2": {"r2f1": {"id": "other-source-fact"}}}
+    validator = Draft202012Validator(editorial.assessment_schema(inputs))
+    abstain = {axis: {"level": 0, "evidence_id": ""} for axis in editorial.EDITORIAL_AXES}
+    assessment = {"assessments": {
+        "r1": abstain | {"impact": {"level": 4, "evidence_id": "r1f1"}},
+        "r2": abstain,
+    }}
+    assert validator.is_valid(assessment)
+    assert editorial.checked_scores(assessment, inputs) == {"r1": {"impact": (4, fact)}, "r2": {}}
+
+    for response in (
+        {"assessments": {"r1": assessment["assessments"]["r1"]}},
+        {"assessments": assessment["assessments"] | {
+            "r1": abstain | {"impact": {"level": 4, "evidence_id": "r2f1"}},
+        }},
+    ):
+        assert not validator.is_valid(response)
+        with pytest.raises(ValueError, match="editorial_ids"):
+            editorial.checked_scores(response, inputs)
