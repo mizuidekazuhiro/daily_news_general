@@ -286,6 +286,9 @@ def test_licensed_primary_can_rank_an_event_without_external_ai_permission(setti
     assert supplied["score_parts"]["impact"]["level"] == 4
     assert mock.sent_fact_ids.isdisjoint({f["id"] for f in evidence.verified_document(doc, settings, END)})
     assert mock.calls["assessments"] == mock.calls["stories"] == 1
+    diagnostics = json.loads((folder / "diagnostics.json").read_text(encoding="utf-8"))
+    assert diagnostics["editorial"]["review"]["state"] == report["ai_state"] == "ok"
+    assert diagnostics["editorial"]["review"]["reviewed"] == 1
     assert report["delivery"] == dict.fromkeys(("email", "notion"), {"state": "preview"})
     assert cli.main([*args, "--headlines-only"]) == 0
     headline_rank = json.loads((folder / "ranking.json").read_text(encoding="utf-8"))
