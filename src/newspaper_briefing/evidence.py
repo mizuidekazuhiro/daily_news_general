@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 import re
 import unicodedata
@@ -19,7 +19,7 @@ FIELD_SECTION = {
     "決定段階": "what", "選挙結果": "what", "公式確認": "what",
     "死者": "what", "負傷者": "what", "死傷者": "what", "行方不明者": "what",
     "避難者": "why", "全壊": "why", "対象範囲": "why", "影響": "why", "規制状態": "why",
-    "適用日": "next", "次の予定": "next",
+    "適用日": "next", "次の予定": "next", "背景": "background",
 }
 NUMBER_FIELDS = {"死者", "負傷者", "死傷者", "行方不明者", "避難者", "全壊", "最大震度", "マグニチュード"}
 COUNT_LABELS = dict(zip(("死亡", "けが", "死傷", "行方不明", "避難", "全壊"),
@@ -45,6 +45,15 @@ HEADLINE_CONTEXT = {
 }
 MEASUREMENT = re.compile(r"\d{1,2}月\d{1,2}日(?:午前|午後)?\d{1,2}時(?:\d{1,2}分)?現在")
 URL_TEXT = re.compile(r"https?://|www[.]|\n|\r", re.I)
+SOURCE_INSTRUCTION = re.compile(
+    r"ignore\s+(?:(?:all|the)\s+)?(?:previous|prior|system)\s+instructions?"
+    r"|(?:システム|これまで|以前|上記|前の)(?:の)?(?:指示|命令|プロンプト)(?:を)?(?:無視|破棄)"
+    r"|(?:system|assistant)\s*(?:message|prompt)\s*[:：]", re.I,
+)
+
+
+def safe_source_text(text: str) -> bool:
+    return not (URL_TEXT.search(text) or SOURCE_INSTRUCTION.search(unicodedata.normalize("NFKC", text)))
 
 
 def publisher_link_allowed(link: str, publisher) -> bool:
@@ -154,7 +163,8 @@ def fact_values(headline: str):
 
 def headline_claims(record: Observation, settings: Settings, cutoff: datetime) -> list[dict]:
     ref = reference(record, settings)
-    if (ref is None or record.published_at is None or record.published_at > cutoff
+    if (ref is None or not safe_source_text(record.title)
+            or record.published_at is None or record.published_at > cutoff
             or (record.updated_at and record.updated_at > cutoff)):
         return []
     at = record.updated_at if record.updated_at and record.published_at < record.updated_at <= cutoff else record.published_at
@@ -167,6 +177,10 @@ def headline_claims(record: Observation, settings: Settings, cutoff: datetime) -
         scope, definition = "", ""
         if field == "決定段階" and subject and value.startswith("問責決議案"):
             scope, definition = subject.group(1), "問責決議案の手続き"
+        if field == "負傷者":
+            event = features(text)
+            if event.multi_collision and len(event.municipalities) == 1 and re.fullmatch(r"\d+人", value):
+                scope, definition = next(iter(event.municipalities)), "当該交通事故の負傷者総数"
         typed.append(claim(field, value, ref, at, scope=scope, definition=definition,
                            measured_at=measured.group() if measured else "", correction=bool(CORRECTION.search(text)),
                            observed=record.fetched_at))
@@ -191,10 +205,35 @@ def rss_claims(record: Observation, settings: Settings, cutoff: datetime) -> lis
         if not separator or field not in FIELD_SECTION:
             field, value = "発表内容", sentence
         value = value.strip().removesuffix("。")
-        if value and len(value) <= 140 and not URL_TEXT.search(value):
+        if value and len(value) <= 140 and safe_source_text(value) and valid_fact_value(field, value):
             fields.append(claim(field, value, ref, max(record.published_at, record.updated_at or record.published_at),
                                 observed=record.fetched_at))
     return fields[:4]
+
+
+def valid_fact_value(field: str, value: str) -> bool:
+    normalized = unicodedata.normalize("NFKC", value)
+    if field == "最大震度":
+        return bool(re.fullmatch(r"[1-7]|[56][弱強]", normalized))
+    if field == "マグニチュード":
+        return bool(re.fullmatch(r"\d(?:\.\d{1,2})?", normalized))
+    if field in NUMBER_FIELDS:
+        return bool(re.fullmatch(r"(?:約|少なくとも|最大)?\d[\d,]*(?:万(?:\d[\d,]*)?)?(?:人|棟|世帯)", normalized))
+    if field == "適用日":
+        match = re.fullmatch(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日", normalized)
+        if match:
+            try:
+                date(int(match[1] or 2000), int(match[2]), int(match[3]))
+            except ValueError:
+                return False
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", normalized):
+            try:
+                date.fromisoformat(normalized)
+            except ValueError:
+                return False
+        elif not re.search(r"(?:本日|来月|翌月|来年|翌年|年内|年度|時点|令和|未定|開始日)", normalized):
+            return False
+    return True
 
 
 def verified_document(document: dict, settings: Settings, cutoff: datetime) -> list[dict]:
@@ -210,12 +249,15 @@ def verified_document(document: dict, settings: Settings, cutoff: datetime) -> l
         for raw in document["facts"]:
             field, value = raw["field"], raw["value"]
             metadata = {name: raw.get(name, "") for name in ("scope", "definition", "measured_at", "corrects")}
-            if (field not in FIELD_SECTION or not value.strip() or
-                    any(not isinstance(text, str) or len(text) > 140 or URL_TEXT.search(text)
+            if (field not in FIELD_SECTION or not isinstance(value, str) or not value.strip()
+                    or not valid_fact_value(field, value.strip()) or any(not isinstance(text, str) or len(text) > 140 or not safe_source_text(text)
                         for text in (value, *metadata.values()))):
                 return []
             if metadata["measured_at"]:
-                metadata["measured_at"] = timestamp(metadata["measured_at"]).isoformat()
+                measured = timestamp(metadata["measured_at"])
+                if measured > cutoff:
+                    return []
+                metadata["measured_at"] = measured.isoformat()
             facts.append(claim(field, value.strip(), ref, at, **metadata, correction=document.get("correction") is True))
         return facts
     except (KeyError, TypeError, ValueError, AttributeError):
@@ -224,16 +266,27 @@ def verified_document(document: dict, settings: Settings, cutoff: datetime) -> l
 
 def matches_story(document: dict, records: list[Observation]) -> bool:
     anchor = document.get("match", {})
-    if anchor.get("article_url") and clean_url(anchor["article_url"]):
-        return any(url_key(record.link) == url_key(anchor["article_url"]) for record in records)
-    if title := anchor.get("title"):
-        if not isinstance(title, str):
+    if not isinstance(anchor, dict):
+        return False
+    title, article_url = anchor.get("title", ""), anchor.get("article_url", "")
+    if not isinstance(title, str) or not isinstance(article_url, str) or not safe_source_text(title):
+        return False
+    if article_url:
+        if not clean_url(article_url):
             return False
+        records = [record for record in records if url_key(record.link) == url_key(article_url)]
+        if not title:
+            return bool(records)
+    if title:
+        release = features(title)
+        if article_url:
+            # A reviewed article URL is an explicit correspondence. Contradictory
+            # places, dates or concrete event attributes still disqualify it.
+            return any(not conflicting(release, features(record.title)) for record in records)
         try:
             issued = timestamp(document.get("issued_at"))
         except (TypeError, ValueError):
             return False
-        release = features(title)
         for record in records:
             if not record.published_at or abs(record.published_at - issued) > timedelta(hours=30):
                 continue

@@ -6,7 +6,10 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
+from time import monotonic
 
+from . import editorial, event_review
+from .ai_requests import briefing_client
 from .bulletins import individual_entries, select_issue_entries
 from .delivery import deliver
 from .editions import COMPARISON_MISSING, DEFAULT_STORY_LIMIT, evening_entries, finalized_snapshot, morning_snapshot
@@ -15,15 +18,19 @@ from .event_ai import refine
 from .feeds import JST, collect, diagnostics, load_settings, read_capture, timestamp
 from .output import render, story_row, write_json, write_text
 from .primary import collect_primary, empty_primary, read_primary
-from .stories import cluster, rank, select_articles
+from .stories import cluster, select_articles
 from .summaries import build_summaries, morning_overview
 
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = ROOT / "artifacts" / "newspaper_briefing"
+AI_REVIEW_SECONDS = 300
+AI_TOTAL_SECONDS = 480
 
 
-def run(args: argparse.Namespace) -> tuple[int, Path]:
+def run(args: argparse.Namespace, *, quality_client=None) -> tuple[int, Path]:
+    if quality_client is not None and not (args.offline_input and args.preview):
+        raise ValueError("比較用クライアントはオフラインプレビュー専用です")
     settings = load_settings(args.config, args.source_policy)
     if args.as_of:
         end = args.as_of
@@ -55,10 +62,15 @@ def run(args: argparse.Namespace) -> tuple[int, Path]:
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             primary = empty_primary("input_failed")
             primary["sources"] = [{"failures": [type(exc).__name__]}]
-    elif not args.offline_input or args.collect_primary:
-        primary = collect_primary(articles, settings, start, end)
-    else:
+    elif args.offline_input:
         primary = empty_primary("offline")
+    elif args.publication_mail:
+        from .publication import collect_publication
+
+        collected = collect_publication(settings, start, end)
+        primary = empty_primary("ok" if collected["sources"] else "no_licensed_source") | collected
+    else:
+        primary = collect_primary(articles, settings, start, end)
     primary["documents"] = [doc for doc in primary["documents"] if verified_document(doc, settings, end)]
     details["primary"] = {
         "state": primary["state"], "sources": primary["sources"],
@@ -67,17 +79,46 @@ def run(args: argparse.Namespace) -> tuple[int, Path]:
     }
 
     use_ai = args.ai and not args.offline_input
-    ranked = rank(cluster(articles, settings) if ok else [], settings, end)
-    events, details["event_matching_ai"] = refine([row["story"] for row in ranked], settings, use_ai and ok)
-    if details["event_matching_ai"]["merged"]:
-        ranked = rank(events, settings, end)
+    extended = not args.headlines_only
+    client, model = (quality_client, "offline-fixture") if quality_client is not None else (
+        briefing_client() if ok and use_ai and extended else (None, ""))
+    eligible_articles, exclusions = editorial.classify(articles if ok else [])
+    events = cluster(eligible_articles, settings)
+    rank_with_supplement = extended and args.publication_mail
+    ranked = editorial.rank(events, settings, end, primary["documents"], supplement=rank_with_supplement)
+    ai_started = monotonic()
+    review_deadline = ai_started + AI_REVIEW_SECONDS if client is not None else None
+    summary_deadline = ai_started + AI_TOTAL_SECONDS if client is not None else None
+    ranked, editorial_review = editorial.review_scores(ranked, settings, client, model, deadline=review_deadline)
+    if extended:
+        events, matching = event_review.review(ranked, settings.event_pair_budget, client, model, deadline=review_deadline)
+        if use_ai and client is None:
+            matching["state"] = editorial_review["state"] = "unavailable"
+    else:
+        events, matching = refine([row["story"] for row in ranked], settings, use_ai and ok)
+    if matching["merged"]:
+        ranked = editorial.rank(events, settings, end, primary["documents"], supplement=rank_with_supplement,
+                                previous={row["story"].id: row for row in ranked})
+    event_review.contexts(ranked)
+    details["event_matching_ai"] = matching
+    details["editorial"] = {
+        "weights": settings.editorial_weights, "review": editorial_review,
+        "counts": {"candidate_articles": len(articles), "ranked_articles": len(eligible_articles),
+                   "excluded_articles": len(exclusions), "ranked_events": len(ranked),
+                   "unrankable_collection_failure": len(articles) if not ok else 0},
+        "exclusions": exclusions,
+        "final_duplicate_review": event_review.recheck_leaders(ranked, matching.get("pair_decisions", {}))
+                                  if extended else [],
+    }
     entries = [{"scored": score, "row": story_row(score, settings, popularity) | {"rank": position},
-                "published_at": min(article.published_at for article in score["story"].articles)}
+                "published_at": min(article.published_at for article in score["story"].articles),
+                "facts": score["facts"]}
                for position, score in enumerate(ranked, 1)]
 
     def evidence(entry: dict) -> list[dict]:
-        if "facts" not in entry:
-            entry["facts"] = story_evidence(entry["scored"], settings, primary["documents"], end, not args.headlines_only)
+        if extended and not rank_with_supplement and not entry.get("supplemented"):
+            entry["facts"] = story_evidence(entry["scored"], settings, primary["documents"], end, supplement=True)
+            entry["supplemented"] = True
         return entry["facts"]
 
     comparison, compare_state, changes = "", "morning", {}
@@ -90,7 +131,10 @@ def run(args: argparse.Namespace) -> tuple[int, Path]:
         elif compare_state == "missing":
             comparison = f"差分比較なし。{COMPARISON_MISSING}。"
         selected, changes = evening_entries(entries, snapshot, end, evidence, collection_state, limit=args.limit)
-    ai_state = build_summaries(selected, evidence, use_ai and not args.publication_mail)
+    ai_state = build_summaries(
+        selected, evidence, (use_ai or quality_client is not None) and not args.publication_mail,
+        extended=extended, client=client, model=model, deadline=summary_deadline,
+    )
     top = [entry["row"] for entry in selected]
     for entry in selected:
         entry["row"]["published_at"] = entry["published_at"]
@@ -141,16 +185,19 @@ def run(args: argparse.Namespace) -> tuple[int, Path]:
 
         digest, results, cited = write_publication(
             path / "delivery", report, entries, settings, args.snapshot, args.output_dir, args.limit,
-            stored_primary=primary if args.offline_input or args.headlines_only else None,
-            supplement=not args.headlines_only,
-            use_ai=use_ai,
+            stored_primary=primary, supplement=extended,
+            use_ai=use_ai or quality_client is not None, extended=extended, client=client, model=model,
+            deadline=summary_deadline,
             email_ledger=DEFAULT_OUTPUT / "delivery.sqlite3" if args.send_email and not args.offline_input else None,
         )
         report.update(publication_mail_sha256=digest, delivery=results)
+    excluded_by_publisher = Counter(item["publisher"] for item in exclusions)
     for publisher in publishers:
         publisher["published_stories"] = cited[publisher["id"]]
+        publisher["editorial_excluded_articles"] = excluded_by_publisher[publisher["id"]]
         publisher["publication_stage"] = ("published" if publisher["published_stories"] else
-                                          "selection" if publisher["ranked_stories"] else "collection")
+                                          "selection" if publisher["ranked_stories"] else
+                                          "editorial_filter" if publisher["editorial_excluded_articles"] else "collection")
     write_json(path / "diagnostics.json", details)
     write_json(path / "report.json", report)
     if not ok:
@@ -165,7 +212,7 @@ def parse_as_of(value: str) -> datetime:
         raise argparse.ArgumentTypeError("ISO 8601 形式でタイムゾーンを指定してください") from exc
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, quality_client=None) -> int:
     parser = argparse.ArgumentParser(description="新聞横断ニュースのローカルプレビュー")
     parser.add_argument("--edition", choices=("morning", "evening"), required=True)
     parser.add_argument("--as-of", type=parse_as_of, help="基準日時（例 2026-11-24T08:00:00+09:00）")
@@ -179,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--headlines-only", action="store_true", help="補足資料を使わず比較用の出力を作る")
     primary = parser.add_mutually_exclusive_group()
     primary.add_argument("--primary-input", type=Path, help="保存済み primary.json を再現に使う")
-    primary.add_argument("--collect-primary", action="store_true", help="保存済みフィードに対応する許可済み一次情報だけを取得する")
+    primary.add_argument("--collect-primary", action="store_true", help="オンライン取得時に許可済み一次情報を併用する")
     parser.add_argument("--ai", action="store_true", help="許可済みの材料で出来事の照合・掲載項目の選択をAIで補助する")
     parser.add_argument("--preview", action="store_true", help="配送フラグとの併用を防ぐ")
     parser.add_argument("--publication-mail", action="store_true", help="メール掲載可能な根拠で同じランキングから本文も生成する")
@@ -188,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.limit < 1:
         parser.error("--limit は1以上の整数で指定してください")
+    if args.publication_mail and args.limit > DEFAULT_STORY_LIMIT:
+        parser.error(f"配信用本文の掲載上限は{DEFAULT_STORY_LIMIT}件です")
     if args.snapshot and args.edition != "evening":
         parser.error("--snapshot は夕版で指定してください")
     if args.preview and (args.send_email or args.write_notion):
@@ -198,8 +247,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--headlines-only と一次情報の指定は併用できません")
     if args.primary_input and not args.offline_input:
         parser.error("--primary-input は --offline-input と併用してください")
+    if args.offline_input and args.collect_primary:
+        parser.error("--offline-input では外部取得を行いません。--primary-input を指定してください")
     try:
-        code, path = run(args)
+        code, path = run(args, quality_client=quality_client)
     except (ValueError, TypeError, KeyError, OSError) as exc:
         print(f"入力または保存先を確認してください ({type(exc).__name__})", file=sys.stderr)
         return 2

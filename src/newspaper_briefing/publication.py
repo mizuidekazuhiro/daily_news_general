@@ -148,8 +148,10 @@ def publication_rows(ranked: list[dict], documents: list[dict], settings: Settin
     entries = []
     for entry in ranked:
         scored = entry["scored"]
-        facts = [fact for fact in story_evidence(scored, settings, documents, end, supplement=supplement)
-                 if fact["source"]["email"]]
+        available = entry.get("facts")
+        if available is None:
+            available = story_evidence(scored, settings, documents, end, supplement=supplement)
+        facts = [fact for fact in available if fact["source"]["email"]]
         base = next((fact for fact in facts if fact["field"] == "見出し"), None)
         if base is None:
             base = next((fact for fact in facts if fact["field"] == "発表内容"), None)
@@ -166,7 +168,8 @@ def publication_rows(ranked: list[dict], documents: list[dict], settings: Settin
 def write_publication(path: Path, report: dict, ranked: list[dict], settings: Settings,
                       snapshot: Path | None, output: Path, limit: int,
                       *, stored_primary: dict | None = None, supplement: bool = True,
-                      email_ledger: Path | None = None, use_ai: bool = False) -> tuple[str, dict, Counter[str]]:
+                      email_ledger: Path | None = None, use_ai: bool = False, extended: bool = False,
+                      client=None, model: str = "", deadline=None) -> tuple[str, dict, Counter[str]]:
     end = report["as_of"]
     morning = report["edition"] == "morning"
     snapshot_path = snapshot.parent if snapshot and snapshot.is_file() else snapshot
@@ -186,12 +189,13 @@ def write_publication(path: Path, report: dict, ranked: list[dict], settings: Se
         entries = select_issue_entries(eligible, evidence, limit)
     else:
         entries, changes = evening_entries(eligible, baseline if eligible else None, end, evidence, state, limit=limit)
-    ai_state = build_summaries(entries, evidence, enabled=use_ai, all_stories=True)
+    ai_state = build_summaries(entries, evidence, enabled=use_ai, all_stories=True,
+                               extended=extended, client=client, model=model, deadline=deadline)
     for entry in entries:
         row = entry["row"]
         summary = row.get("summary")
         if summary and row["line"]["text"] == row["title"]:
-            summary["sections_in_headline"] = ["what"]
+            summary["sections_in_headline"] = list(dict.fromkeys([*summary["sections_in_headline"], "what"]))
     selected = [entry["row"] for entry in entries]
     available = report["coverage"]["available"]
     total = report["coverage"]["total"]

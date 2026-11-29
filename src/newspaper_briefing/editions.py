@@ -17,7 +17,7 @@ COMPARISON_MISSING = "朝版との比較ができないため、指定時間帯�
 COLLECTION_FAILED = "収集に失敗したため、更新の有無は判定できません"
 GROUPS = ("訂正", "続報", "新規", "朝版未掲載")
 DEFAULT_STORY_LIMIT = 30
-MATERIAL = frozenset(FIELD_SECTION) - {"発表内容", "発生時刻", "震源", "影響", "次の予定"}
+MATERIAL = frozenset(FIELD_SECTION) - {"発表内容", "発生時刻", "震源", "影響", "次の予定", "背景"}
 STAGES = {"当選確実": 1, "当選": 2, "閣議決定": 1, "可決": 2, "成立": 3}
 
 
@@ -163,7 +163,7 @@ def candidate_baseline(story, by_key: dict, by_title: list) -> dict | None:
             return candidate
         if not different_outage(candidate, title) and any(not conflicting(current, title) for current in own_titles):
             return candidate
-    scores = []
+    by_id = {}
     for previous, title in by_title:
         if different_outage(previous, title):
             continue
@@ -172,7 +172,9 @@ def candidate_baseline(story, by_key: dict, by_title: list) -> dict | None:
                      if within_event_interval(current, title, article.published_at - published_at)),
                     default=0)
         if match >= 0.48:
-            scores.append((match, previous))
+            if previous["id"] not in by_id or by_id[previous["id"]][0] < match:
+                by_id[previous["id"]] = match, previous
+    scores = list(by_id.values())
     scores.sort(key=lambda result: result[0], reverse=True)
     if scores and (len(scores) == 1 or scores[0][0] - scores[1][0] >= 0.08):
         return scores[0][1]
@@ -188,10 +190,14 @@ def evening_entries(ranked: list[dict], baseline: dict | None, cutoff: datetime,
         return select_issue_entries(ranked, evidence, limit), unknown
     since = timestamp(baseline["as_of"])
     by_key = defaultdict(list)
-    by_title = [(row, features(row["title"])) for row in baseline["stories"]]
-    for previous, _ in by_title:
+    by_title = []
+    for previous in baseline["stories"]:
         for key in previous["article_keys"]:
             by_key[key].append(previous)
+        # Version 2 already carries the headlines actually shown and their verified origins.
+        aliases = dict.fromkeys([previous["title"], *(fact["value"] for fact in previous["facts"]
+                                                      if fact["field"] == "見出し")])
+        by_title.extend((previous, features(title)) for title in aliases)
     picked, matched = [], {}
     for position, entry in enumerate(ranked, 1):
         story = entry["scored"]["story"]
@@ -235,8 +241,13 @@ def evening_entries(ranked: list[dict], baseline: dict | None, cutoff: datetime,
         entry["changes"].sort(key=lambda item: (GROUPS.index(item["kind"]), -item["at"].timestamp()))
         unique = {}
         for item in entry["changes"]:
-            fact = item["after"]
-            unique.setdefault((item["kind"], fact["field"], normalized(fact["value"]), conditions(fact)), item)
+            fact, before = item["after"], item.get("before")
+            key = (item["kind"], fact["field"], normalized(fact["value"]), conditions(fact)[:2],
+                   normalized(before["value"]) if before else "")
+            existing = unique.get(key)
+            if existing is None or (fact["source"]["kind"] == "primary"
+                                    and existing["after"]["source"]["kind"] != "primary"):
+                unique[key] = item
         entry["changes"] = list(unique.values())
         for update in entry["changes"]:
             if update["kind"] != "続報":

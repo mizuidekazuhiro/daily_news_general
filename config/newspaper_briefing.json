@@ -5,6 +5,11 @@
     "recency": 20,
     "editorial": 10
   },
+  "quality": {
+    "weights": {"impact": 35, "scope": 25, "change": 20, "urgency": 10, "recency": 5, "breadth": 5},
+    "event_pair_budget": 120,
+    "editorial_story_budget": 72
+  },
   "collection": {
     "timeout": 12,
     "retries": 1,
