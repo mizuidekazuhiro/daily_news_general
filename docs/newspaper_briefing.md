@@ -131,7 +131,9 @@ SMTPで配信する構成では、利用条件を確認したフィードと専�
 
 ## GitHub Actionsでの朝夕メール
 
-[新聞横断ニュース専用の配信Workflow](../.github/workflows/newspaper_briefing_mail.yml) は日本時間8:10、18:10に実行し、それぞれ8:00、18:00を締切にします。GitHub Actionsが収集と本文生成を実行し、既存のGmail SMTP設定で配信します。専用のリポジトリ変数 `NEWSPAPER_BRIEFING_EMAIL_ENABLED` が `true` のときに配信ジョブを実行します。
+新聞横断ニュースの定時起動は日本時間8:10と18:10で、記事の締切はそれぞれ8:00と18:00です。GitHub Actionsが収集と本文生成を実行し、既存のGmail SMTP設定で配信します。専用のリポジトリ変数 `NEWSPAPER_BRIEFING_EMAIL_ENABLED` が `true` のときに配信ジョブを実行します。 [配信Workflow](../.github/workflows/newspaper_briefing_mail.yml)
+
+GitHubの定時起動に遅延が生じた場合に備え、8:40、18:40、9:27〜17:27と19:27〜23:27の毎時27分にも当日号の配信予約を確認します。定時実行は、GitHubに実行が登録された時点の日本時間で配信時間帯を選びます。朝版は8:10〜17:59、夕版は18:10〜23:59です。実行の待機中に日付や時間帯が変わった場合はその実行を終了します。同じ号の配信予約が見つかった場合は収集前に終了します。 [GitHub Actionsの定時起動の仕様](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
 | 配信用Secrets | 内容 |
 | --- | --- |
