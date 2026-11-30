@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '10 23 * * *'
     - cron: '10 9 * * *'
+    # Recover a missed issue during the rest of its delivery window.
+    - cron: '40 9,23 * * *'
+    - cron: '27 0-8,10-14 * * *'
   workflow_dispatch:
     inputs:
       edition:
@@ -37,20 +40,37 @@ jobs:
         id: issue
         env:
           GH_TOKEN: ${{ github.token }}
-          SCHEDULE: ${{ github.event.schedule }}
           MANUAL_EDITION: ${{ inputs.edition }}
           SEND_EMAIL: ${{ github.event_name == 'schedule' || inputs.send }}
         run: |
           set -euo pipefail
-          case "$GITHUB_EVENT_NAME:$SCHEDULE:$MANUAL_EDITION" in
-            'schedule:10 23 * * *:'|'workflow_dispatch::morning') edition=morning; cutoff=08; start=8; end=18 ;;
-            'schedule:10 9 * * *:'|'workflow_dispatch::evening') edition=evening; cutoff=18; start=18; end=24 ;;
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
+          created_jst=$(TZ=Asia/Tokyo date -d "$created" '+%F %H %M')
+          now_jst=$(TZ=Asia/Tokyo date '+%F %H')
+          read -r day created_hour created_minute <<< "$created_jst"
+          read -r now_day now_hour <<< "$now_jst"
+          case "$GITHUB_EVENT_NAME" in
+            schedule)
+              # Use the time when GitHub created this run. A queued run must not roll into another issue.
+              minute_of_day=$((10#$created_hour * 60 + 10#$created_minute))
+              if (( minute_of_day >= 18 * 60 + 10 )); then
+                edition=evening
+              elif (( minute_of_day >= 8 * 60 + 10 && minute_of_day < 18 * 60 )); then
+                edition=morning
+              else
+                echo 'Scheduled issue is outside its delivery window.'
+                exit 0
+              fi
+              ;;
+            workflow_dispatch) edition="$MANUAL_EDITION" ;;
             *) exit 1 ;;
           esac
-          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
-          day=$(TZ=Asia/Tokyo date -d "$created" +%F)
-          hour=$(TZ=Asia/Tokyo date +%H)
-          if [[ "$day" != "$(TZ=Asia/Tokyo date +%F)" ]] || (( 10#$hour < start || 10#$hour >= end )); then
+          case "$edition" in
+            morning) cutoff=08; start=8; end=18 ;;
+            evening) cutoff=18; start=18; end=24 ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$day" != "$now_day" ]] || (( 10#$now_hour < start || 10#$now_hour >= end )); then
             echo 'Scheduled issue is outside its delivery window.'
             exit 0
           fi
@@ -73,6 +93,7 @@ jobs:
               morning_run=''
             fi
           fi
+          echo "Selected newspaper briefing issue $day $edition."
           printf 'day=%s\nedition=%s\ncutoff=%s\nclaim=%s\nmorning_run=%s\n' \
             "$day" "$edition" "$cutoff" "$claim" "$morning_run" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
