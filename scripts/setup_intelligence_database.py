@@ -60,6 +60,13 @@ class Notion:
         return self.request("POST", f"https://api.notion.com/v1/databases/{clean_id(database_id)}/query", json=payload)
 
 
+def _creation_enabled() -> bool:
+    return os.getenv("INTELLIGENCE_ALLOW_SETUP") == "1" and not any(
+        os.getenv(key, "").strip().lower() in {"true", "1", "on", "yes"}
+        for key in ("INTELLIGENCE_DRY_RUN", "INDIA_STEEL_BACKFILL_DRY_RUN", "REGIONAL_STEEL_BACKFILL_DRY_RUN")
+    )
+
+
 def find_or_create_container(notion: Notion) -> str:
     data = notion.query_database(
         GENERAL_DB_ID,
@@ -68,10 +75,14 @@ def find_or_create_container(notion: Notion) -> str:
             "filter": {"property": "ArticleId", "rich_text": {"equals": CONTAINER_ARTICLE_ID}},
         },
     )
+    if data.get("has_more") or len(data.get("results", [])) > 1:
+        raise RuntimeError("Ambiguous Intelligence container")
     for row in data.get("results") or []:
         if isinstance(row, dict) and row.get("id"):
             return str(row["id"])
 
+    if not _creation_enabled():
+        raise RuntimeError("Container missing. Set INTELLIGENCE_ALLOW_SETUP=1 only for initial provisioning")
     page = notion.request(
         "POST",
         "https://api.notion.com/v1/pages",
@@ -153,6 +164,12 @@ def create_database(notion: Notion, parent_page_id: str) -> str:
             {"name": "Market Shift", "color": "yellow"}, {"name": "Technology", "color": "pink"},
             {"name": "Financial Update", "color": "green"}, {"name": "Other", "color": "gray"},
         ]}},
+        "Latest Event Type": {"select": {"options": [{"name": name} for name in (
+            "considering", "announced", "agreement", "approved", "execution_milestone", "commissioned",
+            "capacity_change", "transaction", "delay", "cancellation", "policy_change")]}},
+        "Latest Fact Level": {"select": {"options": [{"name": name} for name in (
+            "confirmed_fact", "reported", "inference")]}},
+        "Aliases": {"rich_text": {}},
         "Key Facts": {"rich_text": {}},
         "What Changed": {"rich_text": {}},
         "Business Implication": {"rich_text": {}},
@@ -187,6 +204,8 @@ def resolve_database_id(notion: Notion) -> str:
     parent = find_or_create_container(notion)
     database_id = find_child_database(notion, parent)
     if not database_id:
+        if not _creation_enabled():
+            raise RuntimeError("Child database missing. Automatic provisioning disabled")
         database_id = create_database(notion, parent)
     notion.query_database(database_id, {"page_size": 1})
     return database_id

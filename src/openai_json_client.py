@@ -137,6 +137,12 @@ class OpenAIJsonClient:
                                                max_output_tokens=max_output_tokens, temperature=temperature)
                 kwargs["text"] = {"format": {"type": "json_schema", "name": "intelligence_operations",
                                                "strict": True, "schema": schema}}
+                # This bounded extraction contract needs room for the JSON body.
+                # Mini's default reasoning can exhaust the same output budget.
+                if model in ('gpt-5-mini', 'gpt-5.4-mini') or model.startswith(('gpt-5-mini-', 'gpt-5.4-mini-')):
+                    kwargs['reasoning']={'effort':'low'}
+                record['max_output_tokens']=max_output_tokens
+                record['reasoning_effort']=kwargs.get('reasoning',{}).get('effort')
                 response = self.client.responses.create(**kwargs)
             except Exception as exc:
                 # Never include credential-bearing request objects in artifacts.
@@ -144,6 +150,10 @@ class OpenAIJsonClient:
                 save()
                 raise OpenAIJsonError(f"Structured request failed: {type(exc).__name__}") from exc
             text = getattr(response, "output_text", "") or ""
+            usage = getattr(response, "usage", None)
+            record.update(input_tokens=getattr(usage, "input_tokens", None),
+                          output_tokens=getattr(usage, "output_tokens", None),
+                          cached_tokens=getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", None))
             detail = getattr(response, "incomplete_details", None)
             record.update(response_id=getattr(response, "id", None),
                           status=getattr(response, "status", None),

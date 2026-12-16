@@ -15,7 +15,13 @@ _ORIGINAL_PROPERTIES_FOR_OPERATION = pipeline._properties_for_operation
 # anchors require literal source-text evidence. Administrative aliases that
 # identify the same project are intentionally grouped here.
 GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
-    "japan": ("japan", "japanese", "日本"),
+    "arizona": ("arizona", "アリゾナ"),
+    "slovakia": ("slovakia", "košice", "kosice", "スロバキア"),
+    "ha_tinh": ("ha tinh", "hà tĩnh", "ハティン"),
+    "phu-my": ("phu my", "phú mỹ", "フーミー"),
+    "telangana": ("telangana", "テランガナ"),
+    "japan": ("japan", "japanese", "日本", "kyushu works", "九州製鉄所"),
+    "kyushu": ("kyushu", "九州製鉄所", "八幡地区"),
     "china": ("china", "chinese", "中国"),
     "united-states": ("united states", "u.s.", "america", "american", "米国"),
     "eu": ("european union", "europe", "european", "eu ", "eu-"),
@@ -23,14 +29,14 @@ GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
     "thailand": ("thailand", "thai ", "タイ"),
     "indonesia": ("indonesia", "indonesian", "インドネシア"),
     "korea": ("korea", "korean", "韓国"),
-    "odisha": ("odisha", "orissa"),
+    "odisha": ("odisha", "orissa", "オディシャ", "オリッサ"),
     "bokaro": ("bokaro",),
     "jamshedpur": ("jamshedpur",),
     "hazira": ("hazira",),
     "ludhiana": ("ludhiana",),
     "rajayyapeta": ("rajayyapeta", "anakapalli", "anakapalle"),
     "rayalaseema": ("rayalaseema", "sunnapurallapalle"),
-    "andhra-pradesh": ("andhra pradesh", "andhra"),
+    "andhra-pradesh": ("andhra pradesh", "andhra", "sunnapurallapalle", "kadapa"),
     "dhinkia": ("dhinkia", "paradeep", "paradip"),
     "vijayanagar": ("vijayanagar",),
     "dolvi": ("dolvi",),
@@ -41,6 +47,8 @@ GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
 
 COUNTRY_KEY_PATTERNS: dict[str, tuple[str, ...]] = {
     "india": (
+        r"インド(?:鉄鋼|合弁|東部|南部|北部|西部)|オディシャ州",
+        r"\btelangana\b",
         r"\bin india\b",
         r"\bindia(?:n)? operations?\b",
         r"\bindia(?:n)? (?:steel|capacity|production|output|capex|investment|plant|project|market|demand|business)\b",
@@ -53,13 +61,17 @@ COUNTRY_KEY_PATTERNS: dict[str, tuple[str, ...]] = {
 # same-company/same-location article about a different facility or question from
 # overwriting a tracked project.
 TOPIC_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "bpsl": ("bpsl", "bhushan power", "ブーシャン"),
+    "apl-apollo": ("apl apollo", "aplアポロ"),
+    "metal-recycling": ("sun metalon", "サンメタロン", "金属リサイクル"),
     "capacity-strategy": ("capacity", "expansion", "mtpa", "capex", "investment", "commission", "restart", "ramp"),
     "capacity-capex": ("capacity", "capex", "investment", "expansion", "mtpa", "commission", "restart", "ramp"),
     "brownfield-expansion": ("brownfield", "expansion", "capacity", "tender", "epc", "blast furnace", "commission"),
     "greenfield-jv": ("joint venture", " jv ", "greenfield", "integrated steel", "steel plant", "capacity"),
     "greenfield": ("greenfield", "steel plant", "integrated steel", "capacity", "construction", "foundation", "project"),
     "low-carbon-ironmaking": ("easymelt", "hisarna", "ironmaking", "blast furnace", "low-carbon", "low carbon", "decarbon"),
-    "eaf": ("eaf", "electric arc furnace", "scrap-based", "scrap based"),
+    "eaf": ("eaf", "electric arc furnace", "scrap-based", "scrap based", "電炉"),
+    "rooftop_solar": ("rooftop solar", "屋根置き太陽光"),
     "safeguard-duty": ("safeguard duty", "safeguard", "duty", "tariff"),
     "production-trends": ("crude steel production", "finished steel", "steel consumption", "steel output"),
     "automotive-crc": ("pickling line", "tandem cold mill", "pltcm", "cold-rolled", "cold rolled", "automotive", "ahss", "galvanized", "galvanised"),
@@ -69,12 +81,20 @@ TOPIC_KEY_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 COMPANY_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("hoa phat", ("hoa phat", "ホアファット")),
+    ("vinmetal", ("vinmetal", "ビンメタル")),
+    ("nippon steel slovakia", ("nippon steel slovakia", "nssk", "スロバキア製鉄所")),
+    ("nam kim", ("nam kim", "ナムキム")),
+    ("rapidus", ("rapidus", "ラピダス")),
+    ("tsmc", ("tsmc", "台湾積体電路製造")),
+    ("adani", ("adani", "アダニ")),
     ("tata steel", ("tata steel", "tata")),
-    ("jsw steel", ("jsw steel", "jsw")),
+    ("jsw steel", ("jsw steel", "jsw", "jswスチール")),
     ("steel authority of india", ("steel authority of india", "sail")),
     ("arcelormittal nippon steel india", ("am/ns", "amns", "arcelormittal nippon steel")),
     ("jindal steel", ("jindal steel", "jindal")),
-    ("posco", ("posco",)),
+    ("nippon steel", ("nippon steel", "日本製鉄", "日鉄")),
+    ("posco", ("posco", "ポスコ")),
     ("jfe steel", ("jfe steel", "jfe")),
     ("rashtriya ispat nigam", ("rashtriya ispat nigam", "rinl", "visakhapatnam steel plant")),
 )
@@ -164,13 +184,37 @@ def _topic_guard(insight_key: str, source_text: str) -> bool:
 
 
 def _update_identity_guard(existing: pipeline.Insight, articles: list[pipeline.Article]) -> tuple[bool, str]:
+    if len(articles) > 1:
+        # An on-topic article must never provide the identity proof for a different reference.
+        for article in articles:
+            valid, reason = _update_identity_guard(existing, [article])
+            if not valid:
+                return False, reason
     text = _source_text(articles)
     if not text:
         return False, "missing_source_text"
 
+    key = existing.insight_key.casefold()
+    bpsl = re.search(r"(?<![a-z0-9])bpsl(?![a-z0-9])|bhushan power|ブーシャン", text)
+    if "bpsl" in key and not (bpsl and "jsw" in text and ("jfe" in text or "インド合弁" in text)):
+        return False, "missing_jv_parties"
+    if key.startswith("jsw-jfe|") and "bpsl" not in key and bpsl:
+        return False, "different_jv_scope"
+    if "rooftop_solar" in key and re.search(r"fourth phase|phase (?:4|iv)|第4期", text):
+        return False, "separate_phase"
+    if "bokaro" in existing.insight_key.casefold() and re.search(r"\b(iisco|burnpur)\b", text):
+        return False, "ambiguous_sail_site"
     if not _company_guard(existing, text):
         return False, "company_mismatch"
-    if not _geography_guard(existing.insight_key, text):
+    # A named domestic transaction can identify the jurisdiction by the
+    # target and exchange. A parent company's nationality alone is insufficient.
+    domestic_transaction = (
+        "apl-apollo" in key and "|india|" in key
+        and re.search(r"\bindia['’]s apl apollo\b", text)
+        and re.search(r"\b(?:bse|inr|nse)\b", text)
+        and "tata steel" in text and "apl apollo tubes" in text
+    )
+    if not _geography_guard(existing.insight_key, text + (" in india" if domestic_transaction else "")):
         return False, "geography_or_project_mismatch"
     if not _topic_guard(existing.insight_key, text):
         return False, "topic_mismatch"
@@ -321,7 +365,7 @@ def _merge_cumulative(existing: str, new: str, limit: int = 1900) -> str:
         return pipeline._truncate(delta, limit)
 
     # Keep the durable historical core and reserve space for the newest delta.
-    separator = "\nLatest verified update: "
+    separator = "\n確認した変化　"
     delta_budget = min(650, max(250, limit // 3))
     old_budget = max(200, limit - len(separator) - delta_budget)
     return pipeline._truncate(old, old_budget) + separator + pipeline._truncate(delta, delta_budget)
@@ -333,7 +377,7 @@ def safe_properties_for_operation(
     existing: pipeline.Insight | None = None,
 ) -> dict[str, Any]:
     props = _ORIGINAL_PROPERTIES_FOR_OPERATION(operation, model, existing)
-    if existing is None:
+    if existing is None or "Last Updated" not in props:
         return props
 
     # Identity fields are immutable on update. A subsequent article may add
