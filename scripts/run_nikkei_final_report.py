@@ -19,7 +19,7 @@ from src.report_renderer import render_final_report_html
 from src.report_selection import SelectionConfig, select_articles
 
 DEFAULTS = {
-    "NIKKEI_FINAL_REPORT_MODEL": "gpt-5-mini",
+    "NIKKEI_FINAL_REPORT_MODEL": "gpt-5.4-mini",
     "NIKKEI_FINAL_REPORT_MAX_OUTPUT_TOKENS": 8000,
     "NIKKEI_FINAL_REPORT_ARTICLE_TEXT_CHARS": 1800,
 }
@@ -286,6 +286,9 @@ def main() -> int:
         return payload["exit_code"]
 
     data = json.loads(scored_path.read_text(encoding="utf-8"))
+    if os.getenv("NIKKEI_BRIEFING_STAGE") == "v2":
+        from src.nikkei_briefing import run_stage
+        return run_stage(logs, data)
     norm = [_normalize_article(a) for a in data]
     norm = _merge_notion_fields(norm, _load_notion_map(logs / "nikkei_save_results.json"))
 
@@ -326,7 +329,7 @@ def main() -> int:
     }
     (logs / "nikkei_final_report_input.json").write_text(json.dumps(report_input, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    client = OpenAIJsonClient(api_key=_env_str("OPENAI_API_KEY", "")) if _env_str("OPENAI_API_KEY", "") else None
+    client = OpenAIJsonClient(api_key=_env_str("OPENAI_API_KEY", "")) if _env_bool("NIKKEI_ENABLE_FINAL_REPORT_GPT", True) and _env_str("OPENAI_API_KEY", "") else None
     parsed = {}
     raw = ""
     finish = ""
@@ -337,8 +340,10 @@ def main() -> int:
     retry_used = False
     success = False
     recovered_missing_article_sections = False
+    gpt_attempt_count = 0
 
     if client:
+        gpt_attempt_count += 1
         parsed, raw, finish, errs, _ = _generate_report(client, report_input, retry=False)
         core_ok = isinstance(parsed, dict) and all(parsed.get(k) for k in ["report_title", "today_key_message", "executive_summary", "cross_article_implications"])
         if core_ok and "missing_article_sections" in errs:
@@ -349,6 +354,7 @@ def main() -> int:
             success = True
         else:
             retry_used = True
+            gpt_attempt_count += 1
             retry_parsed, retry_raw, _, retry_errs, _ = _generate_report(client, report_input, retry=True)
             retry_core_ok = isinstance(retry_parsed, dict) and all(retry_parsed.get(k) for k in ["report_title", "today_key_message", "executive_summary", "cross_article_implications"])
             if retry_core_ok and "missing_article_sections" in retry_errs:
@@ -441,6 +447,7 @@ def main() -> int:
 
     summary = {
         "final_report_gpt_success": success,
+        "gpt_attempt_count": gpt_attempt_count,
         "final_report_retry_success": retry_used and success,
         "fallback_used": fallback,
         "mail_sent": sent,

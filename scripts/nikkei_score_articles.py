@@ -16,6 +16,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 from src.nikkei_scoring_inputs import headline_for_article, article_type_exclusion
+from src.classifiers.saved_article_classification import classify_article
 
 load_dotenv()
 
@@ -208,7 +209,29 @@ def derive_tags_from_rules(tags_by_type: dict[str, list[str]]) -> dict[str, list
     }
 
 
+def relevant_rule(tag, title, body):
+    from src.nikkei_ranking import STEEL, DEAL, TRADE
+    lead = title + " " + body[:180]
+    if tag in {"Steel Plant Investment", "製鉄所の設備投資"}:
+        return bool(re.search(STEEL, lead, re.I) and
+                    re.search(r"製鉄所|製鋼所|高炉|電炉|鉄鋼メーカー|製鉄|製鋼|JFE", lead, re.I) and
+                    re.search(r"設備投資|能力増強|新設|増設|改修|更新|建設|投資額", lead))
+    if tag == "データセンター由来の鋼材需要":
+        return bool(re.search("データセンター", lead) and re.search("鋼材|形鋼|鉄骨", lead))
+    if tag == "JV・買収・提携":
+        return bool(re.search(DEAL, lead, re.I))
+    if tag == "Policy/Tariff":
+        return bool(re.search(TRADE + "|政策金利|産業政策|輸入制限|政府補助|制裁", lead, re.I))
+    if tag == "政策支援・補助金":
+        return bool(re.search("政府|経産省|産業|製造|工場|エネルギー|投資", lead))
+    if tag in {"決算だけで投資文脈なし", "一般市況だけ", "イベント・受賞・展示会"}:
+        return not re.search(TRADE + "|" + DEAL + "|延期|停止|提訴|政策|売却|撤退|恩赦", title, re.I)
+    return True
+
+
 def score_article(article: dict[str, Any], rules: list[dict[str, Any]], min_report_score: float) -> dict[str, Any]:
+    from src.nikkei_editor import config
+    guard = config()["enabled"]
     canonical_title, title_source = headline_for_article(article)
     source_title = page_title = canonical_title
     raw_body = str(article.get("text") or "")
@@ -245,6 +268,9 @@ def score_article(article: dict[str, Any], rules: list[dict[str, Any]], min_repo
             })
             continue
 
+        if positive_hits and guard and not relevant_rule(tag, canonical_title, body_for_score):
+            score_breakdown.append({"tag": tag, "type": "insufficient_context", "weight": 0.0})
+            continue
         if positive_hits:
             score += float(rule.get("weight", 0.0))
             priority = max(priority, int(rule.get("priority", 0)))
@@ -408,6 +434,10 @@ def main() -> int:
 
     articles = dedupe_articles(fetched_articles + existing_articles)
     scored = [score_article(a, rules, min_report_score) for a in articles]
+    if env_bool("ARTICLE_CLASSIFICATION_ENABLED", "false"):
+        for article in scored:
+            body = clean_text_for_scoring(str(article.get("text") or "")) if article["body_used_for_scoring"] else ""
+            article["saved_article_classification"] = classify_article(article["source_title"], body).as_record()
     scored.sort(key=lambda x: (x.get("exclude_candidate", False), -float(x.get("importance_score", 0)), -int(x.get("priority", 0)), -int(x.get("text_length", 0))))
 
     selected, cutoff_score, selection_mode_used = select_report_articles(
