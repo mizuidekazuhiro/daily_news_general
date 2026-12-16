@@ -136,3 +136,16 @@ def test_alerts():
     rows[-1].update(cost=10,mismatch=1,oldest_days=10)
     assert set(d.alerts(rows,101))=={"empty_feed","no_progress","queue_growth","no_commits",
         "cost_spike","repeated_error","processing_failed","source_mismatch","stale_queue"}
+
+
+def test_secondary_review_cannot_dismiss_acquisition_or_confuse_milestones():
+    from src.intelligence_opinion import constrain, secondary
+    with pytest.raises(ValueError):
+        secondary({"article":"Unscreened"})
+    for title in ("A acquires rolling mill", "A withdraws from project", "合弁契約を締結"):
+        assert constrain({"article":title}, {"decision":"REJECT","project":""})["decision"]=="HUMAN"
+    case={"article":"A commissions mill","history":{"p":"A mill"}}
+    suggestion=dict(project="A mill",quote=case["article"],event="build",decision="LINK")
+    assert constrain(case,suggestion)["decision"]=="EVIDENCE"
+    assert constrain(case,dict(suggestion,event="start"))["project"]=="p"
+    assert constrain(case,dict(suggestion,event="start",project="unknown"))["decision"]=="EVIDENCE"

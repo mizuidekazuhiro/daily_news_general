@@ -78,6 +78,9 @@ def gate(config, operation, existing, articles):
         return "unconfirmed"
     for a in articles:
         body = normal(a.body)
+        if re.search(r"\bacquir(?:es?|ed|ing)|\bacquisition|joint venture|\bjv\b|"
+                     r"買収|出資|合弁|売却|統合|分割|訂正|親会社|子会社|\bcancel|\bwithdraw", body):
+            return "material_change"
         if (day > a.published_at[:10] or day not in body or facts not in body
                 or not all(normal(identity[k]) in body for k in ("entity", "asset"))
                 or not numbers(operation.get("what_changed", "")) <= numbers(body)
