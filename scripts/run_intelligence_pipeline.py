@@ -22,7 +22,7 @@ from src.intelligence_processing import apply_processing_patch
 
 apply_processing_patch()
 
-from src.intelligence_pipeline import main
+from src.intelligence_pipeline import main, run  # run is invoked by the Windows portable runner
 
 
 if __name__ == "__main__":

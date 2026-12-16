@@ -166,3 +166,10 @@ def test_transaction_target_requires_exchange_and_full_counterparty():
     assert _update_identity_guard(old, [a])[0]
     assert not _update_identity_guard(old, [replace(a, body="Tata Steel has an overseas plant")])[0]
     assert not p._is_useful_text("Data Source Statement: Except for publicly available information " * 10)
+
+
+def test_portable_entrypoint_exports_run_without_import_side_effects_in_test_process():
+    result = subprocess.run([sys.executable, "-c",
+                             "from scripts.run_intelligence_pipeline import run, main; "
+                             "assert callable(run) and callable(main)"], capture_output=True)
+    assert result.returncode == 0
