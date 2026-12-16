@@ -83,3 +83,22 @@ def test_reject_country_government_or_added_text():
     r=dict(quote="West operations",subject="West",kind="company",quantities=[],material=True)
     for v in (r,dict(r,kind="government"),dict(r,subject="West PLC")):
         assert not check(r["quote"],v,cfg)["investigate"]
+
+
+def test_committed_only_and_profiles(tmp_path):
+    from src.intelligence_watch_reports import confirmed_section, profiles
+    from src.intelligence_watch_local import brief
+    event = dict(ProcessingStatus="Committed",Article=["a"],Project=["p"],EventId="1",
+                 id="b",EventDate=DAY,Name="Example <confirmed>")
+    rows = [event,event,dict(event,EventId="2",ProcessingStatus="NeedsReview",Name="bad"),
+            dict(event,EventId="3",Article=[],Name="bad")]
+    section = confirmed_section(rows,DAY,DAY)
+    assert section.count("&lt;confirmed&gt;")==1 and "bad" not in section
+    assert "不明" in confirmed_section(None,DAY,DAY)
+    with closing(Inbox(tmp_path/"watch.db")) as q:
+        db = connect(q)
+        cfg = Settings(sample())
+        upsert(db,doc("Example <site>"))
+        records = list(brief(db,cfg,Monitor(cfg,{}),[]))
+        html = "".join(profiles(records))
+        assert "&lt;site&gt;" in html and "<site>" not in html

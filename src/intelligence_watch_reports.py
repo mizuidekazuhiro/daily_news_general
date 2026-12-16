@@ -14,7 +14,35 @@ def link(a):
     return '<a rel="noreferrer" href="' + escape(url) + '">' + escape(a["title"]) + '</a>'
 
 
-def publish(root, db, stats, now, cfg):
+def confirmed_section(records, start, end):
+    if records is None:
+        return "<p>確定イベント取得不能。件数不明。</p>"
+    unique = {}
+    for r in records:
+        date = (r.get("EventDate") or "")[:10]
+        if (r.get("ProcessingStatus") == "Committed" and r.get("Article") and r.get("Project")
+                and r.get("EventId") and start <= date <= end):
+            unique.setdefault(r["EventId"],r)
+    entries = [escape(r["EventDate"])+"　"+link(dict(id=r["id"],title=r["Name"]))+
+               "　"+escape(r.get("FactLevel") or "事実確度不明") for r in unique.values()]
+    return "<h2>Notion 確定イベント　"+str(len(entries))+"</h2>事象日基準・案件と記事の紐付けあり<br>"+"<br>".join(entries)
+
+
+def profiles(entities):
+    yield "<h2>企業別の監視設定</h2>併記された企業・検索語は確認候補。資本関係や別名は未確定。"
+    for row in entities:
+        yield "<details><summary>"+escape(row["watch"]+"　"+row["name"])+"</summary>"
+        for key,caption in (("registered_terms","登録名"),("active_queries","既存の検索"),
+                            ("query_terms","照合前の語句"),("search_review","検索案・未実行"),
+                            ("conflict","同名注意"),("co_mentions","共起企業"),("tags","関連語")):
+            values = [v[0] if isinstance(v,(list,tuple)) else v for v in row[key]]
+            yield escape(caption+"　"+(" / ".join(values) or "なし"))+"<br>"
+        for item in row["evidence"]:
+            yield escape(item["date"] or "")+"　"+link(item)+"<br>"
+        yield "</details>"
+
+
+def publish(root, db, stats, now, cfg, confirmed=None):
     outputs = []
     for label, name, days in (("日次","daily",1),("週次","weekly",7),("月次","monthly",30)):
         start = str(now.date()-timedelta(days=days-1))
@@ -34,7 +62,10 @@ def publish(root, db, stats, now, cfg):
                 f'<h1>企業監視　{label}</h1>{start} 〜 {now:%Y-%m-%d %H:%M} JST　公表日または保存日',
                 f'<p>新着 {stats["new_articles"]}　新規候補 {stats["added"]}　照合待ち {stats["queue"]}　保留累計 {stats["pending"]}</p>',
                 '<p>取得・処理状況　'+escape(str(stats["errors"] + stats["alerts"]) if stats["errors"] or stats["alerts"] else '正常')+'</p>',
-                '<p>確定実績は未接続。表示は記事単位の候補。投資額・能力・純増は合計しない。取引関係は未確認。</p>']
+                '<p>監視候補と確定イベントを分離。投資額・能力・純増は合計しない。取引関係は未確認。</p>']
+        html.append(confirmed_section(confirmed,start,str(now.date())))
+        html.extend(profiles(stats.get("entities", [])))
+        html.append("<h2>監視候補・情報源</h2>")
         for key, record in stats["sources"].items():
             label_text = stats.get("feeds",{}).get(key,key)
             result = "間隔内・取得省略" if record.get("skipped") else f'受信 {record["rows"]} / 新着 {record["new"]}'

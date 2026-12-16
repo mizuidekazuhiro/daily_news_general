@@ -188,14 +188,23 @@ def brief(db, cfg, engine, approved):
         active = [z["Label"] for z in cfg.targets
                   if k in engine.names.entities(normalize(z["Label"]+" "+(z.get("Query") or "")))]
         urls = [z["RSS"] for z in cfg.feeds if z["RSS"] in approved]
-        matches = []
+        matches, peers, tags = [], Counter(), Counter()
         for term in terms(r):
             for row in db.execute("""SELECT uid,doc FROM archive WHERE instr(plain,?)>0
                                     ORDER BY received DESC LIMIT 15""",(normalize(term),)):
                 a = json.loads(row["doc"])
-                if row["uid"] not in [m["id"] for m in matches]:
-                    matches.append({"id":row["uid"],"date":a["published"],"title":a["title"]})
+                names = engine.names.entities(normalize(a["title"]+" "+a["text"]))
+                if k in names and row["uid"] not in [m["id"] for m in matches]:
+                    peers.update(cfg.people[z]["Name"] for z in names-{k} if z not in cfg.paused)
+                    tags.update(engine.tags.find(normalize(a["title"]+" "+a["text"])))
+                    matches.append({"id":row["uid"],"date":a["published"],"title":a["title"],"url":a.get("url")})
+        matches.sort(key=lambda m:m["date"] or "",reverse=True)
+        query_terms = {t for z in cfg.targets if z["Label"] in active
+                       for t in (z.get("Query") or "").replace("、",",").split(",")
+                       if t.strip() and normalize(t) not in engine.known}
         yield dict(entity=k,name=r["Name"],watch=r["Watch"],approved_feeds=urls,
+                   co_mentions=peers.most_common(8),tags=tags.most_common(12),
+                   query_terms=sorted(query_terms),registered_terms=terms(r),
                    active_queries=active,search_review=[z["query"] for z in proposals if z["entity"]==k],
                    conflict=[s for s,v in cfg.conflicts.items() if k in v],evidence=matches[:15],
                    verified_relations=[v for v in cfg.links if k in v[:2] and v[3] and v[4]])
@@ -238,9 +247,14 @@ def run(root, reader, owner, db, stats, now):
     evaluate(db, engine, day, stats, owner["chunks"])
     stats["entities"] = list(brief(db,cfg,engine,owner["feeds"]))
     stats["feeds"] = {"rss:"+r["id"]:r["Label"] for r in cfg.feeds}
+    try:
+        confirmed = list(reader.rows("events", {"property":"ProcessingStatus","select":{"equals":"Committed"}}))
+    except Exception as exc:
+        stats["errors"].append(["events",type(exc).__name__])
+        confirmed = None
     metrics(db, stats, now)
     from src.intelligence_watch_reports import publish
-    stats["reports"] = publish(root, db, stats, now, cfg)
+    stats["reports"] = publish(root, db, stats, now, cfg, confirmed)
     save(db, "last_reports", stats["reports"])
 
 
