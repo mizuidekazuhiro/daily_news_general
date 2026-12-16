@@ -149,3 +149,12 @@ def test_secondary_review_cannot_dismiss_acquisition_or_confuse_milestones():
     assert constrain(case,suggestion)["decision"]=="EVIDENCE"
     assert constrain(case,dict(suggestion,event="start"))["project"]=="p"
     assert constrain(case,dict(suggestion,event="start",project="unknown"))["decision"]=="EVIDENCE"
+
+
+def test_undated_headline_does_not_inherit_processing_day():
+    from src.intelligence_opinion import constrain
+    result=dict(decision="NEW",project="",event="start",date="2026-01-01",quote="A opens plant")
+    assert constrain({"article":result["quote"]},result)["date"]==""
+    assert constrain({"article":result["quote"]+" on 2026-01-01"},result)["date"]==result["date"]
+    capital=constrain({"article":"A announces share buyback"},dict(result,quantity="1000"))
+    assert capital["decision"]=="HUMAN" and not capital["quantity"]

@@ -37,6 +37,12 @@ def constrain(public_case, result):
     source = public_case["article"]
     history = public_case.get("history", {})
     project = result["project"]
+    # A headline with no explicit date must not acquire the model's current date.
+    day = result.get("date", "")
+    if day and (not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or day not in source):
+        result = dict(result, date="", verified=False, gap="記事に発生日の記載なし。"+result.get("gap", ""))
+    if re.search(r"buyback|repurchase|自社株買い", source, re.I):
+        return dict(result, decision="HUMAN", verified=False, quantity="", action="資本政策と設備投資を区別")
     if project not in history and project:
         # Resolve only exact, unique history labels. Do not fuzzy-match a site.
         same = [k for k, text in history.items() if text == project]
