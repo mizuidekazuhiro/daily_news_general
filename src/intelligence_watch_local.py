@@ -1,0 +1,328 @@
+"""Incremental, local watch projection. This module has no Notion write client."""
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import socket
+import time
+from urllib.parse import urlsplit
+
+from src.intelligence_identity import normalize
+from src.intelligence_queue import authorize, exclusive, Inbox
+from src.intelligence_watch import Monitor, article, project_index
+from src.intelligence_watch_bridge import bind
+from src.intelligence_watch_settings import Reader, refresh, key_for, encode, terms
+from src.intelligence_watch_run import ReadOnly, public_feed
+from src.intelligence_watch_store import transaction, Journal
+
+JST = timezone(timedelta(hours=9))
+MODE = "READ_ONLY_LOCAL"
+
+
+def atomic(path, text):
+    tmp = path.with_suffix(path.suffix + ".new")
+    tmp.write_text(text, "utf8")
+    tmp.replace(path)
+
+
+def connect(q):
+    Journal(q)
+    db = q.db
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS archive(uid TEXT PRIMARY KEY, origin TEXT, received TEXT,
+            doc TEXT, plain TEXT, digest TEXT, dirty INTEGER, result TEXT);
+        CREATE INDEX IF NOT EXISTS todo ON archive(dirty DESC,received DESC);
+        CREATE TABLE IF NOT EXISTS candidates(uid TEXT PRIMARY KEY,digest TEXT,enter REAL,
+            lane TEXT,reason TEXT,state TEXT,version TEXT,updated REAL);
+        CREATE INDEX IF NOT EXISTS group_key ON candidates(digest);
+        CREATE TABLE IF NOT EXISTS history(uid TEXT,version TEXT,result TEXT,at REAL);
+        CREATE TABLE IF NOT EXISTS runs(started REAL PRIMARY KEY,ok INTEGER,report TEXT);
+    """)
+    return db
+
+
+def save(db, k, v):
+    db.execute("INSERT OR REPLACE INTO cursor_state VALUES (?,?)", (k, encode(v)))
+
+
+def get(db, k, default=None):
+    row = db.execute("SELECT v FROM cursor_state WHERE k=?", (k,)).fetchone()
+    return json.loads(row[0]) if row else default
+
+
+def upsert(db, a, priority=2):
+    uid = a["id"]
+    previous = db.execute("SELECT doc FROM archive WHERE uid=?", (uid,)).fetchone()
+    if previous and json.loads(previous[0]) == a:
+        return 0
+    doc = encode(a)
+    # Group identical reports for display only. Evidence and row identity never collapse.
+    digest = key_for([a["published"], normalize(a["title"]) or uid])
+    db.execute("""INSERT INTO archive VALUES(?,?,?,?,?,?,?,NULL)
+       ON CONFLICT(uid) DO UPDATE SET doc=excluded.doc,plain=excluded.plain,
+       digest=excluded.digest,dirty=excluded.dirty,received=excluded.received""",
+       (uid, a["source"], a.get("seen") or a["published"], doc,
+        normalize(a["title"] + " " + a["text"]), digest, priority))
+    return int(not previous)
+
+
+def seed(db, path, expected, since):
+    """Interrupted imports replay at most one chunk. No network or historical job flood."""
+    if get(db, "bootstrap"):
+        return
+    h = sha256()
+    with path.open("rb") as f:
+        for line in f:
+            h.update(line)
+    if h.hexdigest() != expected:
+        raise ValueError("Bad seed hash")
+    with path.open("rb") as f:
+        f.seek(get(db, "progress", 0))
+        while True:
+            with transaction(db):
+                for _ in range(500):
+                    line = f.readline()
+                    if not line:
+                        save(db, "bootstrap", expected)
+                        for key in ("general", "nikkei"):
+                            save(db, key, since)
+                        return
+                    a = json.loads(line)
+                    # Only the first monthly issue's local history is screened on bootstrap.
+                    start = datetime.fromisoformat(since) - timedelta(days=30)
+                    upsert(db, a, 1 if a["seen"] >= start.isoformat() else 0)
+                save(db, "progress", f.tell())
+
+
+def invalidate(db, cfg, projects):
+    # Compare the effective business data, not editor timestamps.
+    def content(r):
+        return {k: v for k, v in r.items() if k not in ("edited","created","UpdatedAt")}
+    now = {"entities": {k: content(r) for k, r in cfg.people.items()},
+           "shared": key_for([cfg.patterns, cfg.topics, cfg.values, [content(r) for r in cfg.rules],
+                               [[k, sorted(v["entities"]), v["anchors"], v["headline"], v["status"]]
+                                for k,v in sorted(projects.items())]])}
+    old = get(db, "effective")
+    with transaction(db):
+        if old and old["shared"] != now["shared"]:
+            db.execute("UPDATE archive SET dirty=1 WHERE dirty=0")
+        elif old:
+            for k in old["entities"].keys() | now["entities"].keys():
+                rows = [s["entities"].get(k) for s in (old,now)]
+                if rows[0] != rows[1]:
+                    words = {normalize(t) for r in rows if r for t in terms(r)}
+                    for child, parent, *_ in cfg.links:
+                        if k == parent:
+                            words.update(normalize(t) for t in terms(cfg.people[child]))
+                    for word in words:
+                        db.execute("UPDATE archive SET dirty=1 WHERE dirty=0 AND instr(plain,?)>0", (word,))
+        save(db, "effective", now)
+
+
+def pull(db, source, items, stamp, stats):
+    total = fresh = 0
+    with transaction(db):
+        for a in items:
+            total += 1
+            fresh += upsert(db, a)
+        db.execute("INSERT INTO status_log VALUES(?,?,1,?,?)", (source, stamp, total, str(fresh)))
+        save(db, source, datetime.fromtimestamp(stamp, timezone.utc).isoformat())
+    stats["sources"][source] = dict(rows=total, new=fresh, success=stamp)
+
+
+def read_feed(target, approved):
+    url = target["RSS"]
+    if url not in approved:
+        raise ValueError("Unapproved feed")
+    for i in range(3):
+        try:
+            rows = list(public_feed(url, [urlsplit(url).hostname]))
+            if not rows:
+                raise ValueError("No usable items")
+            return rows
+        except Exception:
+            if i == 2:
+                raise
+            time.sleep(2**i)
+
+
+def evaluate(db, engine, day, stats, limit):
+    for _ in range(limit):
+        rows = db.execute("SELECT * FROM archive WHERE dirty>0 ORDER BY dirty DESC,received DESC LIMIT 250").fetchall()
+        if not rows:
+            break
+        with transaction(db):
+            for row in rows:
+                a = json.loads(row["doc"])
+                r = engine.route(a, day)
+                uid = row["uid"]
+                stats["evaluated"][r["primary"] or "other"] += 1
+                reason = r["decision"]
+                prior = db.execute("SELECT * FROM candidates WHERE uid=?", (uid,)).fetchone()
+                active = reason in ("analyze", "signal", "explore", "check_identity", "discovery")
+                # Preserve legacy decisions without equating its marker with confirmation.
+                if prior or active or a.get("processed") or r["primary"]=="T1":
+                    state = ("legacy" if a.get("processed") else "proposal" if active
+                             else "mention" if r["primary"]=="T1" else "retained")
+                    if state == "proposal" and (not prior or prior["state"] != state):
+                        stats["added"] += 1
+                    db.execute("""INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?)
+                        ON CONFLICT(uid) DO UPDATE SET digest=excluded.digest,lane=excluded.lane,
+                        reason=excluded.reason,state=excluded.state,version=excluded.version,updated=excluded.updated""",
+                        (uid,row["digest"],time.time(),r["primary"],reason,state,r["version"],time.time()))
+                    if row["result"] != encode(r):
+                        db.execute("INSERT INTO history VALUES(?,?,?,?)", (uid,r["version"],encode(r),time.time()))
+                db.execute("UPDATE archive SET dirty=0,result=? WHERE uid=?", (encode(r),uid))
+
+
+def brief(db, cfg, engine, approved):
+    proposals = list(cfg.plan())
+    for k, r in cfg.people.items():
+        if not r.get("Watch") or k in cfg.paused:
+            continue
+        active = [z["Label"] for z in cfg.targets
+                  if k in engine.names.entities(normalize(z["Label"]+" "+(z.get("Query") or "")))]
+        urls = [z["RSS"] for z in cfg.feeds if z["RSS"] in approved]
+        matches = []
+        for term in terms(r):
+            for row in db.execute("""SELECT uid,doc FROM archive WHERE instr(plain,?)>0
+                                    ORDER BY received DESC LIMIT 15""",(normalize(term),)):
+                a = json.loads(row["doc"])
+                if row["uid"] not in [m["id"] for m in matches]:
+                    matches.append({"id":row["uid"],"date":a["published"],"title":a["title"]})
+        yield dict(entity=k,name=r["Name"],watch=r["Watch"],approved_feeds=urls,
+                   active_queries=active,search_review=[z["query"] for z in proposals if z["entity"]==k],
+                   conflict=[s for s,v in cfg.conflicts.items() if k in v],evidence=matches[:15],
+                   verified_relations=[v for v in cfg.links if k in v[:2] and v[3] and v[4]])
+
+
+def run(root, reader, owner, db, stats, now):
+    cfg, stale, stamp = refresh(db, reader.config)
+    stats.update(version=cfg.version, cached=stale, fetched=stamp)
+    if stale:
+        raise RuntimeError("Settings unavailable")
+    projects = project_index(bind(reader.rows("projects"),cfg))
+    engine = Monitor(cfg, projects)
+    invalidate(db, cfg, projects)
+    day = now.date().isoformat()
+    for source in ("general","nikkei"):
+        started = time.time()
+        try:
+            checkpoint = get(db, source)
+            if not checkpoint:
+                raise RuntimeError("Need bootstrap")
+            since = (datetime.fromisoformat(checkpoint)-timedelta(minutes=5)).isoformat()
+            where = {"timestamp":"last_edited_time","last_edited_time":{"on_or_after":since}}
+            pull(db,source,(article(r,source) for r in reader.rows(source,where)),started,stats)
+        except Exception as error:
+            failure(db, source, started, stats, error)
+    for target in cfg.feeds:
+        key = "rss:"+target["id"]
+        started = time.time()
+        try:
+            hours = target["Watch Hours"]
+            if not hours or hours <= 0:
+                raise ValueError("Invalid feed interval")
+            last = get(db,key)
+            if last and started-datetime.fromisoformat(last).timestamp() < hours*3600:
+                stats["sources"][key] = {"skipped":True,"last":last}
+                continue
+            pull(db,key,read_feed(target,owner["feeds"]),started,stats)
+        except Exception as error:
+            failure(db,key,started,stats,error)
+    evaluate(db, engine, day, stats, owner["chunks"])
+    stats["entities"] = list(brief(db,cfg,engine,owner["feeds"]))
+    stats["feeds"] = {"rss:"+r["id"]:r["Label"] for r in cfg.feeds}
+    metrics(db, stats, now)
+    from src.intelligence_watch_reports import publish
+    stats["reports"] = publish(root, db, stats, now, cfg)
+    save(db, "last_reports", stats["reports"])
+
+
+def failure(db, key, stamp, stats, error):
+    msg = type(error).__name__
+    stats["errors"].append([key,msg])
+    db.execute("INSERT INTO status_log VALUES(?,?,0,0,?)",(key,stamp,msg))
+
+
+def metrics(db, stats, now):
+    stats["queue"] = db.execute("SELECT count(*) FROM archive WHERE dirty>0").fetchone()[0]
+    total,groups,oldest = db.execute("""SELECT count(*),count(DISTINCT c.digest),min(c.enter)
+        FROM candidates c JOIN archive a USING(uid) WHERE c.state='proposal' AND a.dirty=0""").fetchone()
+    stats.update(pending=total, duplicates=total-groups, oldest_days=int((time.time()-oldest)/86400) if oldest else 0)
+    stats["followups"] = db.execute("""SELECT count(*) FROM archive a JOIN candidates c USING(uid)
+        WHERE a.dirty=0 AND c.state='proposal' AND json_array_length(a.result,'$.links')>0""").fetchone()[0]
+    stats["articles"] = sum(x.get("rows",0) for x in stats["sources"].values())
+    stats["new_articles"] = sum(x.get("new",0) for x in stats["sources"].values())
+    previous = [json.loads(r[0]) for r in db.execute("SELECT report FROM runs ORDER BY started DESC LIMIT 5")]
+    alerts = stats["alerts"]
+    if previous and now.timestamp()-previous[0]["started"]>36*3600:
+        alerts.append("schedule_gap")
+    if len(previous)>=2 and stats["pending"]>previous[0].get("pending",0)>previous[1].get("pending",0):
+        alerts.append("backlog_growth")
+    if stats["new_articles"] and not stats["added"] and sum(bool(r.get("added")) for r in previous)>=3:
+        alerts.append("zero_candidates")
+    if stats["errors"] and previous and previous[0]["errors"]==stats["errors"]:
+        alerts.append("repeat_failure")
+    if stats["queue"]:
+        alerts.append("replay_pending")
+    if stats["oldest_days"] >= 7:
+        alerts.append("review_age")
+    for row in stats["entities"]:
+        if row["watch"]=="T1" and not row["active_queries"]:
+            alerts.append("check_source:"+row["entity"])
+    # A missing owner completion is distinct from a successful day with no news.
+    for key,loc in stats.pop("health",{}).items():
+        try:
+            path = Path(os.environ["LOCALAPPDATA"])/loc["file"]
+            recent = path.read_text("utf-8-sig").splitlines()[-300:]
+            events = [json.loads(x) for x in recent if x]
+            success = [r for r in events if r.get("job")==key and r.get("reason")=="completed"
+                       and r.get("state")=="succeeded"]
+            last = max(datetime.fromisoformat(z["at"].replace("Z","+00:00")) for z in success)
+            stats["upstream"][key] = last.astimezone(JST).isoformat()
+            if now-last>timedelta(hours=loc["hours"]):
+                alerts.append("upstream_late:"+key)
+        except Exception:
+            alerts.append("upstream_unknown:"+key)
+
+
+def main():
+    root = Path(os.environ["LOCALAPPDATA"])/"CompanyIntelligence"/"watch"
+    owner = json.loads((root/"watch-owner.json").read_text("utf-8-sig"))
+    catalog = json.loads((root/"watch-sources.json").read_text("utf-8-sig"))
+    authorize(owner,catalog["projects"]["database"],socket.gethostname())
+    now = datetime.now(JST)
+    if os.name != "nt" or owner.get("mode") != MODE or 4 <= now.hour < 8:
+        raise RuntimeError("Not in companion window")
+    started = time.time()
+    client = ReadOnly(os.environ.pop("NOTION_TOKEN"))
+    stats = dict(mode=MODE,started=started,day=now.date().isoformat(),errors=[],alerts=[],sources={},
+                 added=0,evaluated=Counter(),openai=0,usd=0,upstream={},health=owner.get("health",{}),
+                 sha=owner["sha"])
+    with exclusive(root), closing(Inbox(root/"watch.db")) as q:
+        db = connect(q)
+        try:
+            seed(db,root/"articles.jsonl",owner["digest"],owner["since"])
+            run(root,Reader(client,catalog),owner,db,stats,now)
+        except Exception as exc:
+            stats["errors"].append(["cycle",type(exc).__name__])
+        stats.pop("health",None)
+        stats.update(notion=client.calls,seconds=round(time.time()-started,2),ok=not stats["errors"])
+        if stats["ok"]:
+            save(db,"last_ok",datetime.now(JST).isoformat())
+        stats["last_success"]=get(db,"last_ok")
+        db.execute("INSERT INTO runs VALUES(?,?,?)",(started,stats["ok"],encode(stats)))
+        atomic(root/"watch-run.json",encode(stats))
+        with (root/"runs.jsonl").open("a",encoding="utf8") as f:
+            f.write(encode({k:v for k,v in stats.items() if k!="entities"})+"\n")
+        return 0 if stats["ok"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

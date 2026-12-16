@@ -169,7 +169,8 @@ class Settings:
                 raise ValueError("Invalid entity")
             self.people[key] = row
             ids[row["id"]] = key
-            if row.get("Watch") == "Stop" or row["Status"] != c["active"]:
+            if row.get("Watch") == "Stop" or (row["Status"] != c["active"]
+                                               and (row["Status"] or not row.get("Watch"))):
                 self.paused.add(key)
         self.index = EntityIndex({k: terms(x) for k, x in self.people.items()})
         self.conflicts = {s: sorted(v) for s, v in self.index.by_alias.items() if len(v) > 1}
@@ -181,6 +182,9 @@ class Settings:
                         raise ValueError("Invalid related entity")
                     self.links.append((k, ids[uid], rel, x.get("Checked"), x.get("Evidence")))
         self.targets = [t for t in raw["targets"] if t["Enabled"]]
+        self.feeds = [t for t in raw["targets"] if t.get("Watch Feed") and t.get("Kind") == "rss"]
+        if any(t["Enabled"] for t in self.feeds):
+            raise ValueError("Watch feeds cannot share legacy delivery")
         self.rules = [r for r in raw["rules"] if r["Enabled"] and r["TagName"]]
         for r in self.rules:
             if r.get("MatchField") not in ("title", "body", "both", None, "") or not math.isfinite(r["Weight"] or 0):

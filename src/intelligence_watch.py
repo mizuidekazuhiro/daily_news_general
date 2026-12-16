@@ -108,8 +108,20 @@ class Monitor:
         title_names = self.names.entities(title)
         title_owners = title_names | {p for child, p, _, checked, source in self.cfg.links
                                       if child in title_names and checked and checked <= as_of and source}
+        # An unambiguous alias carries the same importance as the canonical name.
+        # Never extend an issuer weight to a relation or to a conflicted name.
+        expanded = {"title": set(), "body": set(), "both": set()}
+        for k in direct:
+            row = self.cfg.people[k]
+            if any(normalize(word) in self.cfg.conflicts for word in terms(row)):
+                continue
+            for field, present in (("title", k in title_names), ("body", k in self.names.entities(body)),
+                                   ("both", True)):
+                if present:
+                    expanded[field].update(self.positive.find(normalize(row["Name"])))
         for field, part in (("title", title), ("body", body), ("both", text)):
-            hits = self.positive.find(part) - self.negative.find(part)
+            alias_hits = {i for i in expanded[field] if self.rules[i].get("RuleType") == "importance"}
+            hits = (self.positive.find(part) | alias_hits) - self.negative.find(part)
             for i in hits:
                 row = self.rules[i]
                 if (row.get("MatchField") or "both") == field:

@@ -75,6 +75,7 @@ def public_feed(url, allowed_origins, fetch=requests.get):
         stamp = item.get("published_parsed") or item.get("updated_parsed")
         yield {"id": "feed:" + key_for(item.link), "title": item.title, "source": route.hostname,
                "published": time.strftime("%Y-%m-%d", stamp) if stamp else "",
+               "published_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp) if stamp else None,
                "url": item.link, "coverage": "title", "text": "", "score": None, "processed": False}
 
 
@@ -146,7 +147,7 @@ def cycle(queue, reader, today, *, hosts=(), now=time.time, fetch=requests.get,
             result["counts"][source] = ingest(journal, engine, source, rows, today, version, start)
         except Exception as exc:
             result["errors"].append([source, type(exc).__name__])
-    for target in cfg.targets:
+    for target in cfg.feeds:
         if not target.get("Watch Feed") or target.get("Kind") != "rss":
             continue
         source = target["id"]
