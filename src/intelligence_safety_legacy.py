@@ -28,7 +28,7 @@ GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
     "thailand": ("thailand", "thai ", "タイ"),
     "indonesia": ("indonesia", "indonesian", "インドネシア"),
     "korea": ("korea", "korean", "韓国"),
-    "odisha": ("odisha", "orissa"),
+    "odisha": ("odisha", "orissa", "オディシャ", "オリッサ"),
     "bokaro": ("bokaro",),
     "jamshedpur": ("jamshedpur",),
     "hazira": ("hazira",),
@@ -46,6 +46,7 @@ GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
 
 COUNTRY_KEY_PATTERNS: dict[str, tuple[str, ...]] = {
     "india": (
+        r"インド(?:鉄鋼|合弁|東部|南部|北部|西部)|オディシャ州",
         r"\btelangana\b",
         r"\bin india\b",
         r"\bindia(?:n)? operations?\b",
@@ -59,6 +60,7 @@ COUNTRY_KEY_PATTERNS: dict[str, tuple[str, ...]] = {
 # same-company/same-location article about a different facility or question from
 # overwriting a tracked project.
 TOPIC_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "bpsl": ("bpsl", "bhushan power", "ブーシャン"),
     "apl-apollo": ("apl apollo", "aplアポロ"),
     "metal-recycling": ("sun metalon", "サンメタロン", "金属リサイクル"),
     "capacity-strategy": ("capacity", "expansion", "mtpa", "capex", "investment", "commission", "restart", "ramp"),
@@ -84,7 +86,7 @@ COMPANY_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("tsmc", ("tsmc", "台湾積体電路製造")),
     ("adani", ("adani", "アダニ")),
     ("tata steel", ("tata steel", "tata")),
-    ("jsw steel", ("jsw steel", "jsw")),
+    ("jsw steel", ("jsw steel", "jsw", "jswスチール")),
     ("steel authority of india", ("steel authority of india", "sail")),
     ("arcelormittal nippon steel india", ("am/ns", "amns", "arcelormittal nippon steel")),
     ("jindal steel", ("jindal steel", "jindal")),

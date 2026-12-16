@@ -100,3 +100,10 @@ def test_dry_run_cannot_provision_missing_db(monkeypatch):
     monkeypatch.setenv("INTELLIGENCE_DRY_RUN", "true")
     with pytest.raises(RuntimeError, match="Container missing"):
         setup.resolve_database_id(SimpleNamespace(query_database=lambda *args: {"results": []}))
+
+
+def test_japanese_jv_requires_asset_and_geography():
+    row = replace(insight(key="jsw-jfe|india|bpsl-plant"), company="JSW Steel | JFE")
+    a = replace(article("a"), title="JSWスチールのインド合弁がBPSLに高炉を新設")
+    assert _update_identity_guard(row, [a])[0]
+    assert not _update_identity_guard(row, [replace(a, title="JSWスチールのインド合弁が別拠点に投資")])[0]
