@@ -192,7 +192,12 @@ def mark_page_ids_processed(
             continue
         seen.add(key)
         try:
-            notion.update_page(page_id, {"Intelligence Processed": {"checkbox": True}})
+            saved = notion.update_page(page_id, {"Intelligence Processed": {"checkbox": True}})
+            if getattr(notion, "requires_writer", False) is True and (
+                pipeline._clean_id(saved.get("id", "")) != key or
+                saved.get("properties", {}).get("Intelligence Processed", {}).get("checkbox") is not True
+            ):
+                raise RuntimeError("Marker acknowledgement mismatch")
         except Exception as exc:
             logging.exception("intelligence_mark_processed_failed page_id=%s", page_id)
             errors.append({"page_id": page_id, "error": f"{type(exc).__name__}: {exc}"})
@@ -251,7 +256,7 @@ def _load_existing_and_migrate_linked(
 def _recover_linked(notion, articles):
     linked = getattr(notion, "linked_ids", set())
     pending = [a.page_id for a in articles if pipeline._clean_id(a.page_id) in linked]
-    if pending and mark_page_ids_processed(notion, pending, dry_run=_is_dry_run()):
+    if pending and not getattr(notion, "review_only", False) and mark_page_ids_processed(notion, pending, dry_run=_is_dry_run()):
         raise RuntimeError("Source acknowledgement failed")
     return [a for a in articles if a.page_id not in pending]
 
@@ -270,7 +275,9 @@ def _load_nikkei_unprocessed(
         intelligence_entry_floor(min_score),
         body_chars, unprocessed=True,
     )
-    return filter_intelligence_entry_candidates(_recover_linked(notion, articles), min_score)
+    unseen = _recover_linked(notion, articles)
+    return [a for a in unseen if filter_intelligence_entry_candidates([a], min_score)
+            or pipeline.delivery.followup(notion, a)]
 
 
 def _load_general_unprocessed(

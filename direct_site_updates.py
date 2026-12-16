@@ -756,6 +756,9 @@ def collect_site_items(cfg: Dict[str, Any], now_dt: datetime, apply_limit: bool 
             if collection_limit is not None and len(collected) >= collection_limit:
                 break
 
+            # This RSS feed was parsed by feedparser. It has no HTML pagination.
+            if urllib.parse.urlsplit(final_url).path.rstrip("/").endswith("/cat/news-t/feed"):
+                break
             soup = BeautifulSoup(html, "html.parser")
             next_url = find_next_page_url(soup, final_url, cfg["NextPageSelector"])
             if not next_url or next_url in pages_visited:

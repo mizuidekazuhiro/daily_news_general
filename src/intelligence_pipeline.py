@@ -266,7 +266,7 @@ class NotionClient:
     inbox = None
 
     def _guard(self):
-        if self.inbox is None:
+        if self.inbox is None or getattr(self, "review_only", False):
             raise RuntimeError("Missing exclusive writer session")
 
     def __init__(self, token: str, timeout: int = 30, max_retries: int = 4):
@@ -408,7 +408,7 @@ def _load_nikkei_articles(notion: NotionClient, db_id: str, cutoff: date, min_sc
         filter_obj={"and": [
             *([{"property": "Intelligence Processed", "checkbox": {"equals": False}}] if unprocessed else []),
             {"property": "Issue Date", "date": {"on_or_after": cutoff.isoformat()}},
-            {"property": "Importance Score", "number": {"greater_than_or_equal_to": min_score}},
+            delivery.discovery_filter(getattr(notion, "tracked", []), min_score),
             {"property": "Full Text Status", "select": {"equals": "saved"}},
         ]},
         sorts=[
@@ -616,7 +616,7 @@ Rules:
 13. 案件名・事実・差分・分析・確認事項は自然な日本語。正式名称、識別キー、数値、単位は原文を保持。
 14. 主体（親子会社・JVを区別）、国・都市・拠点、設備、製品、能力、投資額、時系列を照合。
 企業名だけで統合しない。同じ設備の段階変更はupdate。既報のみならnoop。複数記事は各々が同じ案件を裏付ける場合のみまとめる。
-15. event_dateは今回発生した事実の日付YYYY-MM-DD。不明ならnull。将来の予定日を使わない。
+鉄鋼原料、リサイクル、技術実証、商流を変える調達も対象。合同の補助金総額と個社の受取額を分ける。\n15. event_dateは今回発生した事実の日付YYYY-MM-DD。不明ならnull。将来の予定日を使わない。
 latest_event_typeは今回確認した段階。計画と決定、着工と稼働を区別。報道のみはreported、一次資料で直接確認した事実のみconfirmed_fact。
 16. key_factsは主体・場所・製品・金額・能力・稼働予定の明示事項。what_changedは前回との差分のみ。
 business_implicationは「仮説」として根拠、地域需給・原料・輸出入・既存商流や投資への影響と反証条件を簡潔に。
@@ -872,9 +872,13 @@ def reconcile(notion, database, inbox):
             if not page:
                 inbox.set(row["article"], "technical_error", "ambiguous_write")
                 raise RuntimeError("Ambiguous write held for reconciliation")
+            if row["event"]:
+                delivery.initialize(inbox)
+                delivery.project_verified(inbox, row["event"], page["id"])
+            inbox.set(row["article"], "ack", "project_verified")
         errors = mark_page_ids_processed(notion, [row["article"]], dry_run=False)
         if errors:
-            inbox.set(row["article"], "technical_error", "marker_failure")
+            inbox.marker_failure(row["article"])
             raise RuntimeError("Source marker failed after reconciliation")
         inbox.set(row["article"], "done", "reconciled")
 
@@ -918,7 +922,8 @@ def backlog(notion, inbox, articles, existing, limit, body_chars):
                         importance_score=_prop_number(props, "Importance Score" if daily else "ImportanceScore"),
                         body=body)
             from src.intelligence_processing import filter_intelligence_entry_candidates
-            if filter_intelligence_entry_candidates([a], _env_float("INTELLIGENCE_MIN_IMPORTANCE_SCORE", 4.0)):
+            if (delivery.followup(notion, a)
+                    or filter_intelligence_entry_candidates([a], _env_float("INTELLIGENCE_MIN_IMPORTANCE_SCORE", 4.0))):
                 selected.append(a)
             else:
                 inbox.set(key, "review", "below_threshold")
@@ -978,7 +983,8 @@ def apply_operations(
             props = _properties_for_operation(operation, model, matched if action == "update" else None)
             inbox = getattr(notion, "inbox", None)
             if inbox and not dry_run:
-                inbox.intent(operation["article_refs"], key, props)
+                delivery.initialize(inbox)
+                event = delivery.begin(inbox, operation, delivery.mode(getattr(inbox, "config", {})), props)
             if dry_run:
                 page_id = matched.page_id if matched else "dry-run-new-page"
             elif action == "update":
@@ -997,6 +1003,7 @@ def apply_operations(
                 saved = confirmed(notion, intelligence_db_id, key, props)
                 if not saved or _clean_id(saved["id"]) != _clean_id(page_id):
                     raise RuntimeError("Write could not be verified")
+                delivery.project_verified(inbox, event, page_id)
                 for ref in operation["article_refs"]:
                     inbox.set(ref["page_id"], "ack", "project_verified")
             if action == "update":
@@ -1024,6 +1031,8 @@ def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+from src import intelligence_delivery as delivery
+
 _RUN_LOCK = Lock()
 
 
@@ -1034,10 +1043,24 @@ def run() -> dict[str, Any]:
         database = _env_str("NOTION_INTELLIGENCE_DB_ID")
         if database and getattr(NotionClient, "requires_writer", False) and not _env_bool("INTELLIGENCE_DRY_RUN", False):
             with writer(database) as inbox:
+                delivery.initialize(inbox)
+                policy = delivery.mode(inbox.config)
+                stamp = inbox.clock()
+                inbox.db.execute("INSERT INTO runs VALUES(?,NULL,?,'running',NULL)", (stamp, policy))
+                summary = {"errors": ["interrupted"]}
                 try:
-                    return _run(inbox)
+                    summary = _run(inbox)
+                    delivery.publish(inbox)
+                    return summary
                 finally:
                     inbox.recover()
+                    delivery.finish_run(inbox, stamp, summary if not summary.get("errors") else
+                                        getattr(inbox, "failure", summary), delivery.run_cost(stamp, summary),
+                                        getattr(inbox, "mismatch", None))
+                    if policy != "REVIEW":
+                        today = _today_jst()
+                        delivery.export(inbox, inbox.root / "approved.json", today.isoformat(),
+                                        (today - timedelta(days=93)).isoformat())
         return _run()
     finally:
         _RUN_LOCK.release()
@@ -1072,10 +1095,20 @@ def _run(inbox=None) -> dict[str, Any]:
     logs.mkdir(parents=True, exist_ok=True)
     notion = NotionClient(token)
     if inbox:
+        if _env_str("REGIONAL_STEEL_BACKFILL_REGION"):
+            raise RuntimeError("Regional execution cannot claim the daily inbox")
         notion.inbox = inbox
-        reconcile(notion, intelligence_db, inbox)
+        notion.review_only = delivery.mode(inbox.config) == "REVIEW"
+        if not notion.review_only:
+            reconcile(notion, intelligence_db, inbox)
+        last = inbox.db.execute("SELECT day FROM discovery WHERE source='all'").fetchone()
+        if last:
+            cutoff = min(cutoff, date.fromisoformat(last[0]))
+        notion.tracked = delivery.anchors(inbox.config)
 
     existing = _load_existing_insights(notion, intelligence_db, max_existing)
+    if inbox:
+        inbox.mismatch = sum(x.source_count != len(_already_linked_ids([x])) for x in existing)
     nikkei = _load_nikkei_articles(notion, nikkei_db, cutoff, min_score, body_chars)
     if inbox:
         for article in select_candidates(nikkei, existing, len(nikkei))[0]:
@@ -1086,6 +1119,7 @@ def _run(inbox=None) -> dict[str, Any]:
 
     if inbox:
         candidates = backlog(notion, inbox, all_articles, existing, max_candidates, body_chars)
+        inbox.db.execute("INSERT OR REPLACE INTO discovery VALUES('all',?)", (today.isoformat(),))
         unique = {}
         for a in candidates:
             # Only identical full title + evidence + publication date. Keep the
@@ -1116,6 +1150,8 @@ def _run(inbox=None) -> dict[str, Any]:
     }
     _write_json(logs / "intelligence_input_summary.json", input_summary)
 
+    if inbox:
+        inbox.failure = dict(input_summary, errors=["analysis_failed"], model=model)
     if not candidates:
         summary = {**input_summary, "skipped": True, "skip_reason": "no_unlinked_high_importance_articles", "created": 0, "updated": 0, "noops": 0, "errors": [], "deferred_article_count": 0}
         _write_json(logs / "intelligence_summary.json", summary)
@@ -1154,27 +1190,41 @@ def _run(inbox=None) -> dict[str, Any]:
             ids = {_clean_id(ref["page_id"]) for ref in operation["article_refs"]}
             if any(_clean_id(a.page_id) in ids and is_structural_entry_candidate(a) for a in candidates):
                 reason = "structural_noop"
-        if inbox and operation["action"] != "noop":
-            from src.intelligence_review import assess, digest, fact_key
-            # Project mutations stay in the proposal ledger until a class is validated.
-            for ref in operation["article_refs"]:
-                article = next(a for a in candidates if _clean_id(a.page_id) == _clean_id(ref["page_id"]))
-                key = operation["insight_key"]
-                projects = [x.page_id for x in existing if x.insight_key == key]
-                case = dict(body=article.body, fact=operation.get("key_facts", ""),
-                            projects=projects, entities=[operation["company"]] if operation.get("company") else [],
-                            kind=operation.get("latest_event_type", ""), conflict=bool(reason))
-                verdict, detail = assess(case)
-                event = digest(_clean_id(article.page_id), key, case["kind"], operation.get("event_date"), case["fact"])
-                signature = fact_key(operation.get("company"), key, case["kind"], operation.get("event_date"),
-                                     operation.get("insight"), case["fact"])
-                if signature:
-                    inbox.record_fact(signature, article.page_id, event)
-                inbox.review(event, article.page_id, key, verdict, reason or detail,
-                             json.dumps(operation, ensure_ascii=False))
-                inbox.db.execute("UPDATE inbox SET event=?,project=? WHERE article=?",
-                                 (event, key, _clean_id(article.page_id)))
-            reason = reason or "precision_gate"
+        policy = delivery.mode(getattr(inbox, "config", {}))
+        if inbox and policy == "REVIEW":
+            reason = reason or "review_only"
+        if inbox and policy != "LEGACY" and operation["action"] != "noop":
+            try:
+                from src.intelligence_review import assess, digest, fact_key
+                match = next((x for x in existing if x.insight_key == operation["insight_key"]), None)
+                refs = {_clean_id(ref["page_id"]) for ref in operation["article_refs"]}
+                evidence = [a for a in candidates if _clean_id(a.page_id) in refs]
+                check = delivery.gate(dict(inbox.config, mode="LIMITED_AUTO") if policy == "SHADOW"
+                                      else inbox.config, operation, match, evidence)
+                for ref in operation["article_refs"]:
+                    article = next(a for a in candidates if _clean_id(a.page_id) == _clean_id(ref["page_id"]))
+                    key = operation["insight_key"]
+                    projects = [x.page_id for x in existing if x.insight_key == key]
+                    case = dict(body=article.body, fact=operation.get("key_facts", ""),
+                                projects=projects, entities=[operation["company"]] if operation.get("company") else [],
+                                kind=operation.get("latest_event_type", ""), conflict=bool(reason))
+                    verdict, detail = assess(case)
+                    event = digest(_clean_id(article.page_id), key, case["kind"], operation.get("event_date"), case["fact"])
+                    signature = fact_key(operation.get("company"), key, case["kind"], operation.get("event_date"),
+                                         operation.get("insight"), case["fact"])
+                    if signature:
+                        inbox.record_fact(signature, article.page_id, event)
+                    inbox.review(event, article.page_id, key, verdict, reason or check or detail,
+                                 json.dumps(operation, ensure_ascii=False))
+                    inbox.db.execute("UPDATE inbox SET event=?,project=? WHERE article=?",
+                                     (event, key, _clean_id(article.page_id)))
+                if policy != "SHADOW":
+                    reason = reason or check
+            except Exception as exc:
+                if policy != "SHADOW":
+                    raise
+                logging.warning("comparison_failed type=%s", type(exc).__name__)
+                input_summary["comparison_failed"] = True
         if reason:
             reviews.append({"status": "NeedsReview", "reason": reason,
                             "article_refs": operation.get("article_refs")})
@@ -1202,6 +1252,7 @@ def _run(inbox=None) -> dict[str, Any]:
         "queue_counts": dict(inbox.db.execute("SELECT state,count(*) FROM inbox GROUP BY state")) if inbox else {},
         "skipped": False,
         "operation_count": len(verified_operations),
+        "analyzed": len(operations), "model": model,
         "reviews": reviews,
         "notion_http_attempts": getattr(notion, "request_count", None),
         "deferred_article_count": deferred_article_count,
@@ -1213,6 +1264,8 @@ def _run(inbox=None) -> dict[str, Any]:
         len(candidates), len(verified_operations), deferred_article_count, result["created"], result["updated"], result["noops"], len(result["errors"]), dry_run,
     )
     if result["errors"]:
+        if inbox:
+            inbox.failure = summary
         raise RuntimeError(f"Intelligence apply completed with {len(result['errors'])} errors")
     return summary
 

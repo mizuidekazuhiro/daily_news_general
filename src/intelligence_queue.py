@@ -50,7 +50,10 @@ def writer(db):
     config = json.loads((root / "writer.json").read_text(encoding="utf-8-sig"))
     authorize(config, db, socket.gethostname())
     with exclusive(root):
-        with contextlib.closing(Inbox(root / "queue.db")) as queue:
+        # A review simulation may never consume the live writer's pending claims.
+        name = "review.db" if str(config.get("mode")).strip().upper() == "REVIEW" else "queue.db"
+        with contextlib.closing(Inbox(root / name)) as queue:
+            queue.config, queue.root = config, root
             queue.recover()
             yield queue
 
@@ -123,6 +126,11 @@ class Inbox:
                 raise RuntimeError("Unclaimed article")
             self.db.execute("""UPDATE inbox SET state='uncertain',project=?,intent=?
                 WHERE article=?""", (key, json.dumps(props), clean(ref["page_id"])))
+
+    def marker_failure(self, article):
+        self.db.execute("UPDATE inbox SET attempts=attempts+1 WHERE article=?", (clean(article),))
+        self.set(article, "technical_error" if self.get(article)["attempts"] >= LIMIT else "ack",
+                 "marker_failure")
 
     def recover(self):
         for row in self.db.execute("SELECT article FROM inbox WHERE state='running'").fetchall():

@@ -100,7 +100,7 @@ def test_unacknowledged_create_reconciled_without_second_post(tmp_path, found):
     q.close()
 
 
-def test_second_opinion_and_evidence_gates():
+def test_second_opinion_and_evidence_gates(monkeypatch):
     fact = "Alpha commissioned Mill A at 10 tonnes"
     case = dict(body=fact * 4, fact=fact, entities=["a"], projects=["p"], kind="commissioned")
     opinion = dict(quote=fact, supported=True, project="p", conflict=False, novel=False, reason="matched")
@@ -108,6 +108,7 @@ def test_second_opinion_and_evidence_gates():
         ai_review(None, case, budget_microusd=0)
     stub = SimpleNamespace(with_options=lambda **kw: SimpleNamespace(responses=SimpleNamespace(
         create=lambda **args: SimpleNamespace(status="completed", output_text=json.dumps(opinion)))))
+    monkeypatch.setattr("src.intelligence_budget.call", lambda *a, **kw: opinion)
     assert assess(case, ai_review(stub, case, budget_microusd=12000))[0] == "LINK_EXISTING"
     assert assess(case, {})[0] == "TECHNICAL_ERROR"
     assert assess(case, dict(opinion, quote="not present"))[0] == "NEED_MORE_EVIDENCE"

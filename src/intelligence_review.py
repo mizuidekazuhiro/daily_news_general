@@ -43,16 +43,12 @@ def ai_review(client, case, *, budget_microusd):
         raise ValueError("Review budget or input limit")
     fields = {"quote": "string", "project": "string", "reason": "string",
               "supported": "boolean", "conflict": "boolean", "novel": "boolean"}
-    response = client.with_options(max_retries=0).responses.create(
-        model="gpt-5.4-mini", store=False, instructions=instruction, input=payload,
-        max_output_tokens=500, reasoning={"effort": "none"},
-        text={"format": {"type": "json_schema", "name": "second_opinion", "strict": True,
-                         "schema": {"type": "object", "additionalProperties": False,
-                                    "properties": {k: {"type": v} for k, v in fields.items()},
-                                    "required": list(fields)}}})
-    if response.status != "completed":
-        raise RuntimeError("Incomplete second opinion")
-    return json.loads(response.output_text)
+    from src.intelligence_budget import call
+    schema = {"type": "object", "additionalProperties": False,
+              "properties": {k: {"type": v} for k, v in fields.items()}, "required": list(fields)}
+    if not client or re.search(r"https?://|@|bearer |password|private key", payload, re.I):
+        raise ValueError("Sanitized inputs only")
+    return call("replay", instruction + payload, schema, 500, cap=budget_microusd * 1000)
 
 
 # No category has passed the independent precision gate yet.

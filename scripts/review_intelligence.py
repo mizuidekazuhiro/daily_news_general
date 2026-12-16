@@ -51,8 +51,7 @@ def main():
     args = parser.parse_args()
     client = None
     if args.monthly_microusd:
-        from openai import OpenAI
-        client = OpenAI()
+        client = True  # Opt in. All transport uses the shared validation ledger.
     args.directory.mkdir(exist_ok=True, parents=True)
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
     with exclusive(args.directory), contextlib.closing(Inbox(args.directory / "replay.db")) as queue:
