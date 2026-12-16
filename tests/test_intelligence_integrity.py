@@ -107,3 +107,10 @@ def test_japanese_jv_requires_asset_and_geography():
     a = replace(article("a"), title="JSWスチールのインド合弁がBPSLに高炉を新設")
     assert _update_identity_guard(row, [a])[0]
     assert not _update_identity_guard(row, [replace(a, title="JSWスチールのインド合弁が別拠点に投資")])[0]
+
+
+def test_eaf_same_company_different_site():
+    row = replace(insight(key="nippon_steel|japan|kyushu_eaf"), company="Nippon Steel")
+    a = replace(article("a"), title="Nippon Steel Japan selects EAF equipment for Kyushu Works")
+    assert _update_identity_guard(row, [a])[0]
+    assert not _update_identity_guard(row, [replace(a, title="Nippon Steel Japan selects EAF for Slovakia")])[0]

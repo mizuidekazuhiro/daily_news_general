@@ -20,7 +20,8 @@ GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
     "ha_tinh": ("ha tinh", "hà tĩnh", "ハティン"),
     "phu-my": ("phu my", "phú mỹ", "フーミー"),
     "telangana": ("telangana", "テランガナ"),
-    "japan": ("japan", "japanese", "日本"),
+    "japan": ("japan", "japanese", "日本", "kyushu works", "九州製鉄所"),
+    "kyushu": ("kyushu", "九州製鉄所", "八幡地区"),
     "china": ("china", "chinese", "中国"),
     "united-states": ("united states", "u.s.", "america", "american", "米国"),
     "eu": ("european union", "europe", "european", "eu ", "eu-"),
@@ -69,7 +70,8 @@ TOPIC_KEY_ALIASES: dict[str, tuple[str, ...]] = {
     "greenfield-jv": ("joint venture", " jv ", "greenfield", "integrated steel", "steel plant", "capacity"),
     "greenfield": ("greenfield", "steel plant", "integrated steel", "capacity", "construction", "foundation", "project"),
     "low-carbon-ironmaking": ("easymelt", "hisarna", "ironmaking", "blast furnace", "low-carbon", "low carbon", "decarbon"),
-    "eaf": ("eaf", "electric arc furnace", "scrap-based", "scrap based"),
+    "eaf": ("eaf", "electric arc furnace", "scrap-based", "scrap based", "電炉"),
+    "rooftop_solar": ("rooftop solar", "屋根置き太陽光"),
     "safeguard-duty": ("safeguard duty", "safeguard", "duty", "tariff"),
     "production-trends": ("crude steel production", "finished steel", "steel consumption", "steel output"),
     "automotive-crc": ("pickling line", "tandem cold mill", "pltcm", "cold-rolled", "cold rolled", "automotive", "ahss", "galvanized", "galvanised"),
@@ -79,6 +81,7 @@ TOPIC_KEY_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 COMPANY_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("hoa phat", ("hoa phat", "ホアファット")),
     ("vinmetal", ("vinmetal", "ビンメタル")),
     ("nippon steel slovakia", ("nippon steel slovakia", "nssk", "スロバキア製鉄所")),
     ("nam kim", ("nam kim", "ナムキム")),

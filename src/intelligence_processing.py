@@ -25,6 +25,7 @@ STRUCTURAL_ENTRY_PATTERNS = (
     r"\b(?:cancel(?:s|led|ed)?|scrap(?:s|ped)?|revis(?:e|es|ed)|postpon(?:e|es|ed)|delay(?:s|ed)?)\b.{0,55}\b(?:asset sales?|transaction terms|acquisition|construction|commissioning|project)\b",
     r"電炉.{0,12}(?:新設|転換|発注|延期|中止)|(?:事業譲渡|買収).{0,12}(?:撤回|条件変更|中止)",
     r"(?:製鉄所|粗鋼生産).{0,25}新電炉",
+    r"\b(?:begins?|starts?) construction\b.{0,60}\b(?:phase|steel|plant|mill)\b",
     r"\bjoint venture\b",
     r"\b50\s*:\s*50\b.*\bjv\b",
     r"\bjv\b.*\b(?:steel|plant|facility|company)\b",
