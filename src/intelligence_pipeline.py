@@ -380,7 +380,7 @@ class NotionClient:
                 break
             cursor = data.get("next_cursor")
             if not cursor:
-                break
+                raise RuntimeError("Missing article cursor")
         return _truncate("\n".join(parts), max_chars)
 
     def create_page(self, database_id: str, properties: dict[str, Any]) -> dict[str, Any]:
@@ -1084,8 +1084,19 @@ def _run(inbox=None) -> dict[str, Any]:
 
     if inbox:
         candidates = backlog(notion, inbox, all_articles, existing, max_candidates, body_chars)
+        unique = {}
+        for a in candidates:
+            # Only identical full title + evidence + publication date. Keep the
+            # second page as evidence, never mark it processed by association.
+            signature = (a.title, a.body, a.published_at)
+            if signature in unique:
+                inbox.set(a.page_id, "evidence", "same_input:" + unique[signature].page_id)
+            else:
+                unique[signature] = a
+        candidates = list(unique.values())
 
     input_summary = {
+        "queue_counts": dict(inbox.db.execute("SELECT state,count(*) FROM inbox GROUP BY state")) if inbox else {},
         "run_date_jst": today.isoformat(),
         "cutoff_date": cutoff.isoformat(),
         "lookback_days": lookback_days,
@@ -1136,8 +1147,13 @@ def _run(inbox=None) -> dict[str, Any]:
     verified_operations, reviews = [], []
     for operation in operations:
         reason = retryable_noop_reason(operation) or review_reason(operation, existing)
+        if inbox and not reason and operation["action"] == "noop":
+            from src.intelligence_processing import is_structural_entry_candidate
+            ids = {_clean_id(ref["page_id"]) for ref in operation["article_refs"]}
+            if any(_clean_id(a.page_id) in ids and is_structural_entry_candidate(a) for a in candidates):
+                reason = "structural_noop"
         if inbox and operation["action"] != "noop":
-            from src.intelligence_review import assess, digest
+            from src.intelligence_review import assess, digest, fact_key
             # Project mutations stay in the proposal ledger until a class is validated.
             for ref in operation["article_refs"]:
                 article = next(a for a in candidates if _clean_id(a.page_id) == _clean_id(ref["page_id"]))
@@ -1148,6 +1164,10 @@ def _run(inbox=None) -> dict[str, Any]:
                             kind=operation.get("latest_event_type", ""), conflict=bool(reason))
                 verdict, detail = assess(case)
                 event = digest(_clean_id(article.page_id), key, case["kind"], operation.get("event_date"), case["fact"])
+                signature = fact_key(operation.get("company"), key, case["kind"], operation.get("event_date"),
+                                     operation.get("insight"), case["fact"])
+                if signature:
+                    inbox.record_fact(signature, article.page_id, event)
                 inbox.review(event, article.page_id, key, verdict, reason or detail,
                              json.dumps(operation, ensure_ascii=False))
                 inbox.db.execute("UPDATE inbox SET event=?,project=? WHERE article=?",
@@ -1177,6 +1197,7 @@ def _run(inbox=None) -> dict[str, Any]:
                 inbox.set(a.page_id, "retry", "unclassified_or_failed")
     summary = {
         **input_summary,
+        "queue_counts": dict(inbox.db.execute("SELECT state,count(*) FROM inbox GROUP BY state")) if inbox else {},
         "skipped": False,
         "operation_count": len(verified_operations),
         "reviews": reviews,

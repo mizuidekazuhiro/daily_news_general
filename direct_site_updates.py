@@ -518,10 +518,11 @@ def extract_candidates_from_list_page(
         normalized = normalize_url(absolute_url)
         if normalized in seen:
             continue
-        seen.add(normalized)
         title = a.get_text(" ", strip=True) or (a.get("title") or "").strip()
         if not title:
             continue
+        # Archives can put an empty thumbnail link before the headline.
+        seen.add(normalized)
 
         date_text = ""
         date_source = "failed"

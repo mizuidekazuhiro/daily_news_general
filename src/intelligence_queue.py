@@ -68,6 +68,8 @@ class Inbox:
               attempts INTEGER DEFAULT 0, due REAL, error TEXT DEFAULT '', processed REAL,
               version TEXT, payload TEXT, intent TEXT DEFAULT '', body_hash TEXT DEFAULT '');
             CREATE INDEX IF NOT EXISTS schedule ON inbox(state,due);
+            CREATE TABLE IF NOT EXISTS fact_sources(
+              fact TEXT, article TEXT, event TEXT, PRIMARY KEY(fact,article,event));
             CREATE TABLE IF NOT EXISTS reviews(
               event TEXT PRIMARY KEY, article TEXT, project TEXT, verdict TEXT,
               reason TEXT, evidence TEXT, reviewed REAL, version TEXT);
@@ -129,6 +131,15 @@ class Inbox:
     def review(self, event, article, project, verdict, reason, evidence):
         self.db.execute("INSERT OR REPLACE INTO reviews VALUES(?,?,?,?,?,?,?,?)",
                         (event, clean(article), project, verdict, reason, evidence, self.clock(), VERSION))
+
+    def record_fact(self, fact, article, event):
+        if not fact:
+            raise ValueError("Cannot group an incomplete identity")
+        self.db.execute("INSERT OR IGNORE INTO fact_sources VALUES(?,?,?)", (fact, clean(article), event))
+
+    def groups(self):
+        return self.db.execute("""SELECT fact, count(distinct article) AS sources
+            FROM fact_sources GROUP BY fact ORDER BY fact""").fetchall()
 
     def snapshot(self, path):
         with contextlib.closing(sqlite3.connect(path)) as copy:

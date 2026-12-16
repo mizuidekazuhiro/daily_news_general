@@ -133,3 +133,23 @@ def test_paid_replay_reserves_first_and_caches(monkeypatch, tmp_path):
         assert len(list(worker.replay(q, cases, cap=12000, client=True))) == 2
     assert len(calls) == 1
     q.close()
+
+
+def test_same_fact_multiple_publishers(tmp_path):
+    q = Inbox(tmp_path / "q")
+    for event, source in [("e1", "a"), ("e2", "b"), ("e1", "a")]:
+        q.record_fact("fact", source, event)
+    assert [tuple(r) for r in q.groups()] == [("fact", 2)]
+    q.close()
+
+
+def test_readback_checks_the_full_analysis(tmp_path):
+    expected = {"Key Facts": p._rich_prop("new fact"), "Source Count": {"number": 2},
+                "General Sources": p._relation_prop(["a"]), "Nikkei Sources": p._relation_prop(["b"])}
+    props = {"Key Facts": {"type": "rich_text", "rich_text": [{"plain_text": "new fact"}]},
+             "Source Count": {"number": 2}, "General Sources": {}, "Nikkei Sources": {}}
+    remote = SimpleNamespace(query_database=lambda *args, **kwargs: [{"id": "project", "properties": props}],
+                             source_ids=lambda row, name: ["a" if name.startswith("General") else "b"])
+    assert p.confirmed(remote, "db", "project", expected)["id"] == "project"
+    props["Key Facts"]["rich_text"][0]["plain_text"] = "stale"
+    assert p.confirmed(remote, "db", "project", expected) is None
