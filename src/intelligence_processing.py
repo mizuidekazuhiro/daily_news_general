@@ -13,7 +13,6 @@ _ORIGINAL_LOAD_GENERAL = pipeline._load_general_articles
 _ORIGINAL_LOAD_EXISTING = pipeline._load_existing_insights
 _ORIGINAL_APPLY_OPERATIONS = pipeline.apply_operations
 _PATCHED = False
-_LINKED_MIGRATION_DONE = False
 REGION_PROCESSED_PROPERTY = "Intelligence Regions Processed"
 
 # Source-importance scoring is intentionally broader and can underrate durable
@@ -23,6 +22,9 @@ REGION_PROCESSED_PROPERTY = "Intelligence Regions Processed"
 # responsible for CREATE/UPDATE/NOOP.
 STRUCTURAL_ENTRY_SCORE_FLOOR = 2.0
 STRUCTURAL_ENTRY_PATTERNS = (
+    r"\b(?:cancel(?:s|led|ed)?|scrap(?:s|ped)?|revis(?:e|es|ed)|postpon(?:e|es|ed)|delay(?:s|ed)?)\b.{0,55}\b(?:asset sales?|transaction terms|acquisition|construction|commissioning|project)\b",
+    r"電炉.{0,12}(?:新設|転換|発注|延期|中止)|(?:事業譲渡|買収).{0,12}(?:撤回|条件変更|中止)",
+    r"(?:製鉄所|粗鋼生産).{0,25}新電炉",
     r"\bjoint venture\b",
     r"\b50\s*:\s*50\b.*\bjv\b",
     r"\bjv\b.*\b(?:steel|plant|facility|company)\b",
@@ -238,22 +240,18 @@ def _load_existing_and_migrate_linked(
     db_id: str,
     max_existing: int,
 ) -> list[pipeline.Insight]:
-    """One-time per process: mark currently linked source pages globally classified."""
-    global _LINKED_MIGRATION_DONE
+    """Keep a per-run index for repairing interrupted source acknowledgements."""
     existing = _ORIGINAL_LOAD_EXISTING(notion, db_id, max_existing)
-    if _LINKED_MIGRATION_DONE or _is_dry_run():
-        return existing
-
-    page_ids: list[str] = []
-    for item in existing:
-        page_ids.extend(item.nikkei_sources)
-        page_ids.extend(item.general_sources)
-    errors = mark_page_ids_processed(notion, page_ids, dry_run=False)
-    if errors:
-        raise RuntimeError(f"Failed to migrate {len(errors)} linked Intelligence source markers")
-    _LINKED_MIGRATION_DONE = True
-    logging.info("intelligence_linked_sources_marked_processed count=%s", len(set(map(pipeline._clean_id, page_ids))))
+    notion.linked_ids = pipeline._already_linked_ids(existing)
     return existing
+
+
+def _recover_linked(notion, articles):
+    linked = getattr(notion, "linked_ids", set())
+    pending = [a.page_id for a in articles if pipeline._clean_id(a.page_id) in linked]
+    if pending and mark_page_ids_processed(notion, pending, dry_run=_is_dry_run()):
+        raise RuntimeError("Source acknowledgement failed")
+    return [a for a in articles if a.page_id not in pending]
 
 
 def _load_nikkei_unprocessed(
@@ -268,10 +266,9 @@ def _load_nikkei_unprocessed(
         db_id,
         cutoff,
         intelligence_entry_floor(min_score),
-        body_chars,
+        body_chars, unprocessed=True,
     )
-    articles = filter_intelligence_entry_candidates(articles, min_score)
-    return filter_unprocessed_articles(notion, db_id, articles)
+    return filter_intelligence_entry_candidates(_recover_linked(notion, articles), min_score)
 
 
 def _load_general_unprocessed(
@@ -286,10 +283,9 @@ def _load_general_unprocessed(
         db_id,
         cutoff,
         intelligence_entry_floor(min_score),
-        body_chars,
+        body_chars, unprocessed=True,
     )
-    articles = filter_intelligence_entry_candidates(articles, min_score)
-    return filter_unprocessed_articles(notion, db_id, articles)
+    return filter_intelligence_entry_candidates(_recover_linked(notion, articles), min_score)
 
 
 def _load_nikkei_region_unprocessed(

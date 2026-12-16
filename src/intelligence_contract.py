@@ -6,6 +6,23 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from src.openai_json_client import OpenAIJsonError
+
+
+class UnsupportedClaimsError(ValueError):
+    def __init__(self, output: dict[str, Any], reasons: list[str]):
+        super().__init__("integrity_rejected:" + "; ".join(reasons))
+        self.output = output
+
+
+class UnclassifiedArticlesError(ValueError):
+    def __init__(self, output: dict[str, Any], missing: list[dict[str, Any]],
+                 *, has_unsupported_claims: bool):
+        super().__init__(f"unclassified_articles:count={len(missing)};missing="
+                         + json.dumps(missing, ensure_ascii=False))
+        self.output = output
+        self.has_unsupported_claims = has_unsupported_claims
+
 
 def retryable_noop_reason(operation: dict[str, Any]) -> str:
     """Integrity/technical rejection is not a successfully classified NOOP."""
@@ -42,6 +59,11 @@ def build_schema(ruleset: Any, *, countries: set[str], themes: set[str],
             "country": {"type": "array", "items": {"type": "string", "enum": sorted(countries)}},
             "theme": {"type": "array", "items": {"type": "string", "enum": sorted(themes)}},
             "event_type": {"type": "string", "enum": sorted(event_types)},
+            "latest_event_type": {"type": "string", "enum": [
+                "considering", "announced", "agreement", "approved", "execution_milestone",
+                "commissioned", "capacity_change", "transaction", "delay", "cancellation", "policy_change"]},
+            "latest_fact_level": {"type": "string", "enum": ["confirmed_fact", "reported"]},
+            "event_date": {"type": ["string", "null"]},
             "importance": {"type": "string", "enum": sorted(levels)},
             "confidence": {"type": "string", "enum": sorted(levels)},
             "key_facts": nonempty, "what_changed": text,
@@ -59,7 +81,7 @@ def build_schema(ruleset: Any, *, countries: set[str], themes: set[str],
 
 def validate_operations(raw: dict[str, Any], candidates: list[Any], existing: list[Any],
                         ruleset: Any, normalize: Callable[..., list[dict[str, Any]]]) -> None:
-    """Reject the whole generated batch before *any* operation is applied."""
+    """Validate every proposed operation and identify coverage gaps separately."""
     def ref_key(ref: dict[str, Any]) -> tuple[str, str]:
         return ref["source"], ref["page_id"].replace("-", "").strip()
 
@@ -82,6 +104,11 @@ def validate_operations(raw: dict[str, Any], candidates: list[Any], existing: li
             raise ValueError(f"empty_rule_reason:operation={index}")
         if operation["action"] == "noop":
             continue
+        if operation.get("event_date") is not None:
+            from datetime import date
+            when = date.fromisoformat(operation["event_date"])
+            if when.isoformat() > max(ref["published_at"][:10] for ref in operation["article_refs"]):
+                raise ValueError("future_event_date")
         key = operation["insight_key"].strip()
         if not key or key in insight_keys:
             raise ValueError(f"empty_or_duplicate_insight_key:operation={index}")
@@ -97,23 +124,27 @@ def validate_operations(raw: dict[str, Any], candidates: list[Any], existing: li
         hits = set(operation["rule_hits"])
         if any((rule in hits) != value for rule, value in operation["rule_checks"].items()):
             raise ValueError(f"rule_checks_hits_mismatch:operation={index}")
-    if seen != set(expected):
-        raise ValueError(f"unclassified_articles:count={len(set(expected) - seen)}")
     normalized = normalize(raw, candidates, existing)
     if len(normalized) != len(raw["operations"]):
         raise ValueError("operations_dropped_by_normalizer")
     normalized_refs = [ref_key(ref) for op in normalized for ref in op.get("article_refs", [])]
     if len(normalized_refs) != len(seen) or set(normalized_refs) != seen:
         raise ValueError("references_dropped_by_normalizer")
-    for operation in normalized:
-        reason = retryable_noop_reason(operation)
-        if reason:
-            raise ValueError("integrity_rejected:" + reason)
+    reasons = [reason for operation in normalized if (reason := retryable_noop_reason(operation))]
+    if any(not reason.startswith("unsupported_numeric_or_duration_claim:") for reason in reasons):
+        raise ValueError("integrity_rejected:" + "; ".join(reasons))
+    missing = [expected[key].ref() for key in sorted(set(expected) - seen)]
+    if missing:
+        raise UnclassifiedArticlesError(raw, missing, has_unsupported_claims=bool(reasons))
+    if reasons:
+        raise UnsupportedClaimsError(raw, reasons)
 
 
 def generate_operations_json(*, client: Any, candidates: list[Any], existing: list[Any],
                              normalize: Callable[..., list[dict[str, Any]]],
-                             diagnostics_path: Path, **generation: Any) -> dict[str, Any]:
+                             diagnostics_path: Path, defer_unsupported_claims: bool = False,
+                             defer_unclassified_articles: bool = False,
+                             **generation: Any) -> dict[str, Any]:
     from src import intelligence_pipeline as pipeline
     from src.intelligence_rules import get_active_rules
 
@@ -136,7 +167,22 @@ def generate_operations_json(*, client: Any, candidates: list[Any], existing: li
         "Do not claim that a record has been saved. Copy source IDs and published_at exactly. "
         "For CREATE matched_existing_key is null; UPDATE preserves the exact existing key."
     )
-    return client.generate_structured_json(
-        **generation, schema=schema, diagnostics_path=diagnostics_path,
-        validate=lambda raw: validate_operations(raw, candidates, existing, ruleset, normalize),
+    generation["user_prompt"] += (
+        f"\n\nREQUIRED ARTICLE REFERENCES ({len(candidates)}):\n"
+        + json.dumps([article.ref() for article in candidates], ensure_ascii=False)
+        + "\nBefore returning, match this entire list exactly once to operation article_refs. "
+        "Use an evidence-based NOOP when appropriate; never omit an article."
     )
+    try:
+        return client.generate_structured_json(
+            **generation, schema=schema, diagnostics_path=diagnostics_path,
+            validate=lambda raw: validate_operations(raw, candidates, existing, ruleset, normalize),
+        )
+    except OpenAIJsonError as exc:
+        rejected = exc.__cause__
+        if isinstance(rejected, UnsupportedClaimsError) and defer_unsupported_claims:
+            return rejected.output
+        if (isinstance(rejected, UnclassifiedArticlesError) and defer_unclassified_articles
+                and (defer_unsupported_claims or not rejected.has_unsupported_claims)):
+            return rejected.output
+        raise

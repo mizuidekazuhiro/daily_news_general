@@ -15,6 +15,11 @@ _ORIGINAL_PROPERTIES_FOR_OPERATION = pipeline._properties_for_operation
 # anchors require literal source-text evidence. Administrative aliases that
 # identify the same project are intentionally grouped here.
 GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "arizona": ("arizona", "アリゾナ"),
+    "slovakia": ("slovakia", "košice", "kosice", "スロバキア"),
+    "ha_tinh": ("ha tinh", "hà tĩnh", "ハティン"),
+    "phu-my": ("phu my", "phú mỹ", "フーミー"),
+    "telangana": ("telangana", "テランガナ"),
     "japan": ("japan", "japanese", "日本"),
     "china": ("china", "chinese", "中国"),
     "united-states": ("united states", "u.s.", "america", "american", "米国"),
@@ -30,7 +35,7 @@ GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
     "ludhiana": ("ludhiana",),
     "rajayyapeta": ("rajayyapeta", "anakapalli", "anakapalle"),
     "rayalaseema": ("rayalaseema", "sunnapurallapalle"),
-    "andhra-pradesh": ("andhra pradesh", "andhra"),
+    "andhra-pradesh": ("andhra pradesh", "andhra", "sunnapurallapalle", "kadapa"),
     "dhinkia": ("dhinkia", "paradeep", "paradip"),
     "vijayanagar": ("vijayanagar",),
     "dolvi": ("dolvi",),
@@ -41,6 +46,7 @@ GEO_KEY_ALIASES: dict[str, tuple[str, ...]] = {
 
 COUNTRY_KEY_PATTERNS: dict[str, tuple[str, ...]] = {
     "india": (
+        r"\btelangana\b",
         r"\bin india\b",
         r"\bindia(?:n)? operations?\b",
         r"\bindia(?:n)? (?:steel|capacity|production|output|capex|investment|plant|project|market|demand|business)\b",
@@ -53,6 +59,8 @@ COUNTRY_KEY_PATTERNS: dict[str, tuple[str, ...]] = {
 # same-company/same-location article about a different facility or question from
 # overwriting a tracked project.
 TOPIC_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "apl-apollo": ("apl apollo", "aplアポロ"),
+    "metal-recycling": ("sun metalon", "サンメタロン", "金属リサイクル"),
     "capacity-strategy": ("capacity", "expansion", "mtpa", "capex", "investment", "commission", "restart", "ramp"),
     "capacity-capex": ("capacity", "capex", "investment", "expansion", "mtpa", "commission", "restart", "ramp"),
     "brownfield-expansion": ("brownfield", "expansion", "capacity", "tender", "epc", "blast furnace", "commission"),
@@ -69,12 +77,19 @@ TOPIC_KEY_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 COMPANY_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("vinmetal", ("vinmetal", "ビンメタル")),
+    ("nippon steel slovakia", ("nippon steel slovakia", "nssk", "スロバキア製鉄所")),
+    ("nam kim", ("nam kim", "ナムキム")),
+    ("rapidus", ("rapidus", "ラピダス")),
+    ("tsmc", ("tsmc", "台湾積体電路製造")),
+    ("adani", ("adani", "アダニ")),
     ("tata steel", ("tata steel", "tata")),
     ("jsw steel", ("jsw steel", "jsw")),
     ("steel authority of india", ("steel authority of india", "sail")),
     ("arcelormittal nippon steel india", ("am/ns", "amns", "arcelormittal nippon steel")),
     ("jindal steel", ("jindal steel", "jindal")),
-    ("posco", ("posco",)),
+    ("nippon steel", ("nippon steel", "日本製鉄", "日鉄")),
+    ("posco", ("posco", "ポスコ")),
     ("jfe steel", ("jfe steel", "jfe")),
     ("rashtriya ispat nigam", ("rashtriya ispat nigam", "rinl", "visakhapatnam steel plant")),
 )
@@ -164,10 +179,18 @@ def _topic_guard(insight_key: str, source_text: str) -> bool:
 
 
 def _update_identity_guard(existing: pipeline.Insight, articles: list[pipeline.Article]) -> tuple[bool, str]:
+    if len(articles) > 1:
+        # An on-topic article must never provide the identity proof for a different reference.
+        for article in articles:
+            valid, reason = _update_identity_guard(existing, [article])
+            if not valid:
+                return False, reason
     text = _source_text(articles)
     if not text:
         return False, "missing_source_text"
 
+    if "bokaro" in existing.insight_key.casefold() and re.search(r"\b(iisco|burnpur)\b", text):
+        return False, "ambiguous_sail_site"
     if not _company_guard(existing, text):
         return False, "company_mismatch"
     if not _geography_guard(existing.insight_key, text):
@@ -321,7 +344,7 @@ def _merge_cumulative(existing: str, new: str, limit: int = 1900) -> str:
         return pipeline._truncate(delta, limit)
 
     # Keep the durable historical core and reserve space for the newest delta.
-    separator = "\nLatest verified update: "
+    separator = "\n確認した変化　"
     delta_budget = min(650, max(250, limit // 3))
     old_budget = max(200, limit - len(separator) - delta_budget)
     return pipeline._truncate(old, old_budget) + separator + pipeline._truncate(delta, delta_budget)
@@ -333,7 +356,7 @@ def safe_properties_for_operation(
     existing: pipeline.Insight | None = None,
 ) -> dict[str, Any]:
     props = _ORIGINAL_PROPERTIES_FOR_OPERATION(operation, model, existing)
-    if existing is None:
+    if existing is None or "Last Updated" not in props:
         return props
 
     # Identity fields are immutable on update. A subsequent article may add

@@ -31,6 +31,7 @@ def noop(a):
 
 def create(a):
     return {"action": "create", "matched_existing_key": None, "insight_key": "company|india|new-plant",
+            "latest_event_type": "commissioned", "latest_fact_level": "reported", "event_date": None,
             "insight": "Company plant", "company": "Company", "country": ["India"],
             "theme": ["Capacity Expansion"], "event_type": "New Plant", "importance": "High",
             "confidence": "High", "key_facts": "Company opened a new steel plant in India.",
@@ -164,6 +165,44 @@ def test_numeric_integrity_rejection_not_valid_noop(tmp_path):
         generate(tmp_path, c)
 
 
+@pytest.mark.parametrize("rejection", ["unsupported_claim", "unclassified"])
+def test_daily_run_marks_only_verified_articles(monkeypatch, tmp_path, rejection):
+    unsupported, verified = article(), article(2)
+    rejected = create(unsupported)
+    rejected["key_facts"] = "Company opened a 999 Mtpa plant."
+    entries = [rejected, noop(verified)] if rejection == "unsupported_claim" else [noop(verified)]
+    raw = {"operations": entries}
+    c = client([response(raw), response(raw)])
+    marked = []
+
+    class Notion:
+        def update_page(self, page_id, properties):
+            marked.append((page_id, properties))
+            return {"id": page_id}
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOTION_TOKEN", "synthetic")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    monkeypatch.setenv("INTELLIGENCE_DRY_RUN", "false")
+    monkeypatch.setattr(pipeline, "NotionClient", lambda _: Notion())
+    monkeypatch.setattr(pipeline, "OpenAIJsonClient", lambda _: c)
+    monkeypatch.setattr(pipeline, "_load_existing_insights", lambda *_: [])
+    monkeypatch.setattr(pipeline, "_load_nikkei_articles", lambda *_: [])
+    monkeypatch.setattr(pipeline, "_load_general_articles", lambda *_: [unsupported, verified])
+    monkeypatch.setattr(pipeline, "_prompt_system", policy.policy_prompt_system)
+    monkeypatch.setattr(pipeline, "normalize_operations", policy.policy_normalize_operations)
+    monkeypatch.setattr(pipeline, "apply_operations", processing.processing_apply_operations)
+
+    result = pipeline.run()
+
+    assert len(c.client.responses.calls) == 2
+    assert result["deferred_article_count"] == 1
+    assert result["created"] == result["updated"] == 0
+    assert result["noops"] == 1
+    assert result["errors"] == []
+    assert marked == [(verified.page_id, {"Intelligence Processed": {"checkbox": True}})]
+
+
 def test_update_wrong_identity_and_ref_date_are_rejected(tmp_path):
     op = create(article()); op.update(action="update", matched_existing_key="missing")
     with pytest.raises(OpenAIJsonError, match="update_identity_mismatch"):
@@ -184,6 +223,9 @@ class Notion:
     def __init__(self):
         self.updates = []; self.creates = []
 
+    def query_database(self, db, **kwargs):
+        return []
+
     def update_page(self, page_id, props):
         self.updates.append((page_id, props)); return {"id": page_id}
 
@@ -199,7 +241,6 @@ def production_entrypoint(monkeypatch, tmp_path, c, candidates):
         monkeypatch.setattr(pipeline, name, getattr(pipeline, name))
     monkeypatch.setattr(policy, "_PATCHED", False)
     monkeypatch.setattr(processing, "_PATCHED", False)
-    monkeypatch.setattr(processing, "_LINKED_MIGRATION_DONE", False)
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/run_intelligence_pipeline.py"),
                    run_name="contract_test_entrypoint")
     notion = Notion()

@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from threading import Lock
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -91,6 +92,11 @@ def _is_useful_text(value: str) -> bool:
     if len(text) < 80:
         return False
     low = text.lower()
+    if len(text) < 320 and re.search(
+        r"please enable js and disable any ad blocker|^reference #.{1,90}https?://errors|"
+        r"to read it, please log in or subscribe|please click the box below to let us know", low
+    ):
+        return False
     if any(noise in low for noise in NOISE_TEXTS) and len(text) < 300:
         return False
     return True
@@ -222,10 +228,17 @@ class Insight:
     general_sources: list[str]
     source_count: int
     model: str
+    edited: str = ""
+    aliases: str = ""
+    stage: str = ""
+    fact: str = ""
 
     def to_prompt(self) -> dict[str, Any]:
         return {
             "insight": self.insight,
+            "aliases": self.aliases,
+            "latest_event_type": self.stage,
+            "latest_fact_level": self.fact,
             "insight_key": self.insight_key,
             "status": self.status,
             "importance": self.importance,
@@ -250,6 +263,7 @@ class NotionClient:
         self.timeout = timeout
         self.max_retries = max_retries
         self.session = requests.Session()
+        self.request_count = 0
 
     @property
     def headers(self) -> dict[str, str]:
@@ -260,10 +274,14 @@ class NotionClient:
         }
 
     def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        creating = method == "POST" and url.rstrip("/").endswith("/pages")
         last_error: Exception | None = None
         for attempt in range(self.max_retries):
             try:
+                self.request_count += 1
                 response = self.session.request(method, url, headers=self.headers, timeout=self.timeout, **kwargs)
+                if creating and response.status_code >= 500:
+                    response.raise_for_status()
                 if response.status_code == 429 or response.status_code >= 500:
                     wait = float(response.headers.get("Retry-After") or min(2 ** attempt, 8))
                     logging.warning("notion_retry status=%s attempt=%s wait=%s", response.status_code, attempt + 1, wait)
@@ -272,6 +290,8 @@ class NotionClient:
                 response.raise_for_status()
                 return response
             except Exception as exc:
+                if creating or isinstance(exc, requests.HTTPError):
+                    raise
                 last_error = exc
                 if attempt + 1 >= self.max_retries:
                     raise
@@ -303,8 +323,30 @@ class NotionClient:
                 break
             cursor = data.get("next_cursor")
             if not cursor:
-                break
+                raise RuntimeError("Notion cursor missing")
+        else:
+            raise RuntimeError("Notion query incomplete")
         return results
+
+    def source_ids(self, row: dict, name: str) -> list[str]:
+        prop = row["properties"][name]
+        if "relation" not in prop:
+            raise ValueError("Unreadable source relation")
+        if not prop.get("has_more"):
+            return _prop_relations(row["properties"], name)
+        url = f"https://api.notion.com/v1/pages/{row['id']}/properties/{prop['id']}"
+        ids, params, seen = [], {}, set()
+        for _ in range(100):
+            page = self._request("GET", url, params=params).json()
+            ids.extend(item["relation"]["id"] for item in page["results"])
+            if not page["has_more"]:
+                return _merge_unique_ids([], ids)
+            cursor = page.get("next_cursor")
+            if not cursor or cursor in seen:
+                raise RuntimeError("Incomplete source relation")
+            seen.add(cursor)
+            params = {"start_cursor": cursor}
+        raise RuntimeError("Source relation page limit exceeded")
 
     def get_page_text(self, page_id: str, max_chars: int = 5000) -> str:
         cursor: str | None = None
@@ -347,10 +389,11 @@ class NotionClient:
         ).json()
 
 
-def _load_nikkei_articles(notion: NotionClient, db_id: str, cutoff: date, min_score: float, body_chars: int) -> list[Article]:
+def _load_nikkei_articles(notion: NotionClient, db_id: str, cutoff: date, min_score: float, body_chars: int, *, unprocessed=False) -> list[Article]:
     rows = notion.query_database(
         db_id,
         filter_obj={"and": [
+            *([{"property": "Intelligence Processed", "checkbox": {"equals": False}}] if unprocessed else []),
             {"property": "Issue Date", "date": {"on_or_after": cutoff.isoformat()}},
             {"property": "Importance Score", "number": {"greater_than_or_equal_to": min_score}},
             {"property": "Full Text Status", "select": {"equals": "saved"}},
@@ -392,10 +435,11 @@ def _load_nikkei_articles(notion: NotionClient, db_id: str, cutoff: date, min_sc
     return out
 
 
-def _load_general_articles(notion: NotionClient, db_id: str, cutoff: date, min_score: float, body_chars: int) -> list[Article]:
+def _load_general_articles(notion: NotionClient, db_id: str, cutoff: date, min_score: float, body_chars: int, *, unprocessed=False) -> list[Article]:
     rows = notion.query_database(
         db_id,
         filter_obj={"and": [
+            *([{"property": "Intelligence Processed", "checkbox": {"equals": False}}] if unprocessed else []),
             {"property": "PublishedAt", "date": {"on_or_after": cutoff.isoformat()}},
             {"property": "ImportanceScore", "number": {"greater_than_or_equal_to": min_score}},
         ]},
@@ -443,7 +487,9 @@ def _load_existing_insights(notion: NotionClient, db_id: str, max_existing: int)
         sorts=[{"property": "Last Updated", "direction": "descending"}],
     )
     out: list[Insight] = []
-    for row in rows[:max_existing]:
+    if len(rows) > max_existing:
+        raise RuntimeError("Incomplete project index would risk duplicate creation")
+    for row in rows:
         props = row.get("properties") or {}
         out.append(Insight(
             page_id=_hyphenate_id(str(row.get("id") or "")),
@@ -463,8 +509,12 @@ def _load_existing_insights(notion: NotionClient, db_id: str, max_existing: int)
             first_seen=_prop_date(props, "First Seen"),
             last_updated=_prop_date(props, "Last Updated"),
             last_processed=_prop_date(props, "Last Processed"),
-            nikkei_sources=_prop_relations(props, "Nikkei Sources"),
-            general_sources=_prop_relations(props, "General Sources"),
+            edited=row.get("last_edited_time", ""),
+            aliases=_prop_text(props, "Aliases"),
+            stage=_prop_text(props, "Latest Event Type"),
+            fact=_prop_text(props, "Latest Fact Level"),
+            nikkei_sources=notion.source_ids(row, "Nikkei Sources"),
+            general_sources=notion.source_ids(row, "General Sources"),
             source_count=int(_prop_number(props, "Source Count")),
             model=_prop_text(props, "Model"),
         ))
@@ -482,7 +532,22 @@ def _already_linked_ids(insights: list[Insight]) -> set[str]:
 def select_candidates(articles: list[Article], insights: list[Insight], max_candidates: int) -> tuple[list[Article], int]:
     linked = _already_linked_ids(insights)
     unseen = [a for a in articles if _clean_id(a.page_id) not in linked]
-    unseen.sort(key=lambda a: (a.importance_score, a.published_at, a.title), reverse=True)
+    # Prioritize a reversal only with a distinctive tracked counterparty or site.
+    def priority(a):
+        reversal = re.search(
+            r"\b(?:cancels?|cancelled|scraps?|revises?|delays?|postpones?)\b|延期|中止|撤回|条件変更",
+            a.title, re.I,
+        )
+        known = reversal and any(
+            any(len(part.strip()) >= 5 and part.strip().casefold() in a.title.casefold()
+                for part in re.split(r"[|/;]", item.company))
+            and any(re.search(r"\b" + re.escape(token) + r"\b", a.title.casefold())
+                    for token in re.findall(r"[a-z]{5,}", item.insight_key.casefold())
+                    if token not in {"steel", "group", "plant", "project", "india", "japan", "capacity"}
+                    and token not in item.company.split("/")[0].casefold())
+            for item in insights)
+        return (bool(known), a.importance_score, a.published_at, a.title)
+    unseen.sort(key=priority, reverse=True)
     return unseen[:max_candidates], len(articles) - len(unseen)
 
 
@@ -505,6 +570,8 @@ Output schema:
   "country":[string],
   "theme":[string],
   "event_type":string,
+  "latest_event_type":string, "latest_fact_level":"reported"|"confirmed_fact",
+  "event_date":string|null,
   "importance":"High"|"Medium"|"Low",
   "confidence":"High"|"Medium"|"Low",
   "key_facts":string,
@@ -527,6 +594,14 @@ Rules:
 10. Country values: {sorted(ALLOWED_COUNTRIES)}
 11. Theme values: {sorted(ALLOWED_THEMES)}
 12. Event type values: {sorted(ALLOWED_EVENT_TYPES)}
+13. 案件名・事実・差分・分析・確認事項は自然な日本語。正式名称、識別キー、数値、単位は原文を保持。
+14. 主体（親子会社・JVを区別）、国・都市・拠点、設備、製品、能力、投資額、時系列を照合。
+企業名だけで統合しない。同じ設備の段階変更はupdate。既報のみならnoop。複数記事は各々が同じ案件を裏付ける場合のみまとめる。
+15. event_dateは今回発生した事実の日付YYYY-MM-DD。不明ならnull。将来の予定日を使わない。
+latest_event_typeは今回確認した段階。計画と決定、着工と稼働を区別。報道のみはreported、一次資料で直接確認した事実のみconfirmed_fact。
+16. key_factsは主体・場所・製品・金額・能力・稼働予定の明示事項。what_changedは前回との差分のみ。
+business_implicationは「仮説」として根拠、地域需給・原料・輸出入・既存商流や投資への影響と反証条件を簡潔に。
+watch_itemsに次の確認先・時期・判断条件を含める。取引関係や社内事情は未確認。根拠のない営業提案は禁止。
 """.strip()
 
 
@@ -588,6 +663,9 @@ def normalize_operations(raw: Any, candidates: list[Article], existing: list[Ins
             "company": _truncate(str(item.get("company") or ""), 300),
             "country": _normalize_list(item.get("country"), ALLOWED_COUNTRIES),
             "theme": _normalize_list(item.get("theme"), ALLOWED_THEMES),
+            "latest_event_type": item.get("latest_event_type"),
+            "latest_fact_level": item.get("latest_fact_level"),
+            "event_date": item.get("event_date"),
             "event_type": event_type if event_type in ALLOWED_EVENT_TYPES else "Other",
             "importance": importance if importance in ALLOWED_LEVELS else "Medium",
             "confidence": confidence if confidence in ALLOWED_LEVELS else "Medium",
@@ -629,6 +707,8 @@ def _relation_prop(ids: list[str]) -> dict[str, Any]:
         if key and key not in seen:
             seen.add(key)
             unique.append(_hyphenate_id(value))
+    if len(unique) > 100:
+        raise ValueError("Source relation exceeds a single safe write")
     return {"relation": [{"id": x} for x in unique]}
 
 
@@ -658,19 +738,30 @@ def _operation_source_ids(operation: dict[str, Any]) -> tuple[list[str], list[st
 def _properties_for_operation(operation: dict[str, Any], model: str, existing: Insight | None = None) -> dict[str, Any]:
     today = _today_jst()
     dates = [str(x.get("published_at") or "") for x in operation.get("article_refs") or []]
-    first_new = _min_date(dates, today)
-    last_new = _max_date(dates, today)
+    if not dates or any(_parse_date(d) is None for d in dates):
+        raise ValueError("Source publication date missing")
+    last_new = _parse_date(operation.get("event_date")) or _max_date(dates, today)
+    if last_new > _max_date(dates, today):
+        raise ValueError("Event later than evidence")
     new_nikkei, new_general = _operation_source_ids(operation)
     if existing:
         nikkei = _merge_unique_ids(existing.nikkei_sources, new_nikkei)
         general = _merge_unique_ids(existing.general_sources, new_general)
-        first_seen = min(x for x in [_parse_date(existing.first_seen), first_new] if x is not None)
         last_updated = max(x for x in [_parse_date(existing.last_updated), last_new] if x is not None)
     else:
         nikkei = _merge_unique_ids([], new_nikkei)
         general = _merge_unique_ids([], new_general)
-        first_seen, last_updated = first_new, last_new
-    return {
+        last_updated = last_new
+    evidence = {
+        "Last Processed": _date_prop(today),
+        "Source Count": {"number": len(_merge_unique_ids(nikkei, general))},
+        "Nikkei Sources": _relation_prop(nikkei),
+        "General Sources": _relation_prop(general),
+    }
+    if existing and (last_updated > last_new or _max_date(dates, today) < last_updated or not str(operation.get("what_changed") or "").strip()
+                     or operation.get("what_changed") == existing.what_changed):
+        return evidence
+    props = {
         "Insight": _title_prop(operation.get("insight") or operation["insight_key"]),
         "Insight Key": _rich_prop(operation["insight_key"]),
         "Status": _select_prop("Tracking"),
@@ -684,14 +775,41 @@ def _properties_for_operation(operation: dict[str, Any], model: str, existing: I
         "What Changed": _rich_prop(operation.get("what_changed") or ""),
         "Business Implication": _rich_prop(operation.get("business_implication") or ""),
         "Watch Items": _rich_prop(operation.get("watch_items") or ""),
-        "First Seen": _date_prop(first_seen),
+        "First Seen": _date_prop(existing.first_seen if existing and existing.first_seen else today),
         "Last Updated": _date_prop(last_updated),
-        "Last Processed": _date_prop(today),
-        "Source Count": {"number": len(nikkei) + len(general)},
-        "Nikkei Sources": _relation_prop(nikkei),
-        "General Sources": _relation_prop(general),
+        **evidence,
         "Model": _rich_prop(model),
     }
+    for field, label in (("latest_event_type", "Latest Event Type"), ("latest_fact_level", "Latest Fact Level")):
+        if operation.get(field):
+            props[label] = _select_prop(operation[field])
+    return props
+
+
+def review_reason(operation, existing):
+    """Quarantine an overlapping site; never merge parent, JV or equipment packages by score."""
+    text = " ".join(str(operation.get(k) or "") for k in ("company", "insight_key", "insight", "key_facts"))
+    def words(value):
+        return set(re.findall(r"[a-z]{4,}", value.casefold())) - {
+            "steel", "group", "india", "japan", "plant", "project", "company", "limited",
+            "investment", "capacity", "expansion", "integrated", "technology", "commissioning",
+            "production", "agreement", "technologies", "business", "vietnam", "china", "industry",
+        }
+    for row in existing:
+        if operation["action"] == "update" and row.insight_key == operation["insight_key"]:
+            if row.stage == "commissioned" and operation.get("latest_event_type") in {
+                "considering", "announced", "approved", "agreement"
+            }:
+                return "possible_stage_regression"
+        if operation["action"] != "create":
+            continue
+        if not words(row.company).intersection(words(operation.get("company") or "")):
+            continue
+        # Use the key, not a changing title, as the source of distinctive site words.
+        site = words(row.insight_key) - words(row.company)
+        if site.intersection(words(text)):
+            return "possible_existing_project"
+    return ""
 
 
 def apply_operations(
@@ -703,6 +821,7 @@ def apply_operations(
     dry_run: bool,
 ) -> dict[str, Any]:
     by_key = {x.insight_key: x for x in existing if x.insight_key}
+    seen_keys: set[str] = set()
     created = updated = noops = 0
     errors: list[dict[str, str]] = []
     applied: list[dict[str, Any]] = []
@@ -719,6 +838,28 @@ def apply_operations(
         matched = by_key.get(key)
         action = "update" if operation["action"] == "update" or matched else "create"
         try:
+            if key in seen_keys or sum(row.insight_key == key for row in existing) > 1:
+                raise ValueError("Ambiguous or repeated project key")
+            seen_keys.add(key)
+            if action == "create" and not all(operation.get(k) for k in (
+                "latest_event_type", "latest_fact_level", "key_facts", "business_implication", "watch_items"
+            )):
+                raise ValueError("Incomplete project analysis")
+            if not dry_run:
+                # Also check closed rows and creations since the initial snapshot.
+                rows = notion.query_database(intelligence_db_id, filter_obj={
+                    "property": "Insight Key", "rich_text": {"equals": key}})
+                if action == "create" and rows:
+                    raise ValueError("Project already exists")
+                if action == "update" and (
+                    not matched or len(rows) != 1 or _clean_id(rows[0]["id"]) != _clean_id(matched.page_id)
+                    or not matched.edited or rows[0]["last_edited_time"] != matched.edited
+                    or any({_clean_id(i) for i in notion.source_ids(rows[0], name)} !=
+                           {_clean_id(i) for i in ids} for name, ids in (
+                               ("General Sources", matched.general_sources),
+                               ("Nikkei Sources", matched.nikkei_sources)))
+                ):
+                    raise ValueError("Stale or ambiguous project snapshot")
             props = _properties_for_operation(operation, model, matched if action == "update" else None)
             if dry_run:
                 page_id = matched.page_id if matched else "dry-run-new-page"
@@ -726,10 +867,14 @@ def apply_operations(
                 if not matched:
                     raise ValueError(f"Cannot update missing insight key: {key}")
                 page = notion.update_page(matched.page_id, props)
-                page_id = _hyphenate_id(str(page.get("id") or matched.page_id))
+                page_id = _hyphenate_id(str(page.get("id") or ""))
+                if _clean_id(page_id) != _clean_id(matched.page_id):
+                    raise ValueError("Mismatched write acknowledgement")
             else:
                 page = notion.create_page(intelligence_db_id, props)
                 page_id = _hyphenate_id(str(page.get("id") or ""))
+            if not page_id:
+                raise ValueError("Missing write acknowledgement")
             if action == "update":
                 updated += 1
             else:
@@ -743,7 +888,8 @@ def apply_operations(
 
 def _input_hash(candidates: list[Article], existing: list[Insight]) -> str:
     payload = {
-        "candidate_ids": sorted(_clean_id(x.page_id) for x in candidates),
+        "candidate_ids": sorted((_clean_id(x.page_id), hashlib.sha256(x.body.encode()).hexdigest())
+                                for x in candidates),
         "existing": sorted((x.insight_key, x.last_updated) for x in existing if x.insight_key),
     }
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
@@ -754,7 +900,19 @@ def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+_RUN_LOCK = Lock()
+
+
 def run() -> dict[str, Any]:
+    if not _RUN_LOCK.acquire(blocking=False):
+        raise RuntimeError("Concurrent Intelligence run")
+    try:
+        return _run()
+    finally:
+        _RUN_LOCK.release()
+
+
+def _run() -> dict[str, Any]:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     token = _env_str("NOTION_TOKEN")
     api_key = _env_str("OPENAI_API_KEY")
@@ -799,12 +957,13 @@ def run() -> dict[str, Any]:
         "existing_insight_count": len(existing),
         "candidate_titles": [x.title for x in candidates],
         "input_hash": _input_hash(candidates, existing),
+        "unselected_count": len(all_articles) - already_linked_count - len(candidates),
         "dry_run": dry_run,
     }
     _write_json(logs / "intelligence_input_summary.json", input_summary)
 
     if not candidates:
-        summary = {**input_summary, "skipped": True, "skip_reason": "no_unlinked_high_importance_articles", "created": 0, "updated": 0, "noops": 0, "errors": []}
+        summary = {**input_summary, "skipped": True, "skip_reason": "no_unlinked_high_importance_articles", "created": 0, "updated": 0, "noops": 0, "errors": [], "deferred_article_count": 0}
         _write_json(logs / "intelligence_summary.json", summary)
         logging.info("intelligence_skipped reason=no_unlinked_high_importance_articles")
         return summary
@@ -820,6 +979,8 @@ def run() -> dict[str, Any]:
         client=client, candidates=candidates, existing=existing,
         normalize=normalize_operations,
         diagnostics_path=logs / "intelligence_generation_attempts.json",
+        defer_unsupported_claims=True,
+        defer_unclassified_articles=True,
         model=model,
         system_prompt=_prompt_system(),
         user_prompt=json.dumps(prompt_payload, ensure_ascii=False),
@@ -831,12 +992,32 @@ def run() -> dict[str, Any]:
     if not operations:
         raise RuntimeError("GPT returned no valid Intelligence operations")
 
-    result = apply_operations(notion, intelligence_db, operations, existing, model, dry_run)
-    summary = {**input_summary, "skipped": False, "operation_count": len(operations), **result}
+    verified_operations, reviews = [], []
+    for operation in operations:
+        reason = retryable_noop_reason(operation) or review_reason(operation, existing)
+        if reason:
+            reviews.append({"status": "NeedsReview", "reason": reason,
+                            "article_refs": operation.get("article_refs")})
+        else:
+            verified_operations.append(operation)
+    deferred_article_count = len(candidates) - sum(
+        len(operation["article_refs"]) for operation in verified_operations
+    )
+
+    result = apply_operations(notion, intelligence_db, verified_operations, existing, model, dry_run)
+    summary = {
+        **input_summary,
+        "skipped": False,
+        "operation_count": len(verified_operations),
+        "reviews": reviews,
+        "notion_http_attempts": getattr(notion, "request_count", None),
+        "deferred_article_count": deferred_article_count,
+        **result,
+    }
     _write_json(logs / "intelligence_summary.json", summary)
     logging.info(
-        "intelligence_complete candidates=%s operations=%s created=%s updated=%s noops=%s errors=%s dry_run=%s",
-        len(candidates), len(operations), result["created"], result["updated"], result["noops"], len(result["errors"]), dry_run,
+        "intelligence_complete candidates=%s operations=%s deferred=%s created=%s updated=%s noops=%s errors=%s dry_run=%s",
+        len(candidates), len(verified_operations), deferred_article_count, result["created"], result["updated"], result["noops"], len(result["errors"]), dry_run,
     )
     if result["errors"]:
         raise RuntimeError(f"Intelligence apply completed with {len(result['errors'])} errors")
