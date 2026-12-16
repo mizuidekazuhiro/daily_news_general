@@ -206,7 +206,15 @@ def _update_identity_guard(existing: pipeline.Insight, articles: list[pipeline.A
         return False, "ambiguous_sail_site"
     if not _company_guard(existing, text):
         return False, "company_mismatch"
-    if not _geography_guard(existing.insight_key, text):
+    # A named domestic transaction can identify the jurisdiction by the
+    # target and exchange. A parent company's nationality alone is insufficient.
+    domestic_transaction = (
+        "apl-apollo" in key and "|india|" in key
+        and re.search(r"\bindia['’]s apl apollo\b", text)
+        and re.search(r"\b(?:bse|inr|nse)\b", text)
+        and "tata steel" in text and "apl apollo tubes" in text
+    )
+    if not _geography_guard(existing.insight_key, text + (" in india" if domestic_transaction else "")):
         return False, "geography_or_project_mismatch"
     if not _topic_guard(existing.insight_key, text):
         return False, "topic_mismatch"

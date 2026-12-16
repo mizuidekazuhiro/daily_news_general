@@ -94,6 +94,8 @@ def _is_useful_text(value: str) -> bool:
     if len(text) < 80:
         return False
     low = text.lower()
+    if low.startswith("data source statement: except for publicly available information"):
+        return False
     if len(text) < 320 and re.search(
         r"please enable js and disable any ad blocker|^reference #.{1,90}https?://errors|"
         r"to read it, please log in or subscribe|please click the box below to let us know", low

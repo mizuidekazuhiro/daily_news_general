@@ -153,3 +153,16 @@ def test_readback_checks_the_full_analysis(tmp_path):
     assert p.confirmed(remote, "db", "project", expected)["id"] == "project"
     props["Key Facts"]["rich_text"][0]["plain_text"] = "stale"
     assert p.confirmed(remote, "db", "project", expected) is None
+
+
+def test_transaction_target_requires_exchange_and_full_counterparty():
+    from dataclasses import replace
+    from src.intelligence_safety_legacy import _update_identity_guard
+    from test_intelligence_pipeline import insight
+
+    old = replace(insight(key="tata-steel|india|apl-apollo"), company="Tata Steel")
+    a = replace(article("new"), title="Tata Steel revises terms for India's APL Apollo",
+                body="Tata Steel (BSE) revised the agreement with APL Apollo Tubes.")
+    assert _update_identity_guard(old, [a])[0]
+    assert not _update_identity_guard(old, [replace(a, body="Tata Steel has an overseas plant")])[0]
+    assert not p._is_useful_text("Data Source Statement: Except for publicly available information " * 10)
