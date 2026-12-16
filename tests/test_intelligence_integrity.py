@@ -72,6 +72,7 @@ def test_create_and_conflicting_concurrent_write():
 
 def test_no_blind_retry_after_ambiguous_insert():
     client = pipeline.NotionClient("test")
+    client.inbox = object()  # Simulate the exclusive session for this transport test.
     calls = []
     def request(*args, **kwargs):
         calls.append(args)

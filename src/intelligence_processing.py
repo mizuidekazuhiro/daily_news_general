@@ -22,6 +22,7 @@ REGION_PROCESSED_PROPERTY = "Intelligence Regions Processed"
 # responsible for CREATE/UPDATE/NOOP.
 STRUCTURAL_ENTRY_SCORE_FLOOR = 2.0
 STRUCTURAL_ENTRY_PATTERNS = (
+    r"(?:合弁|製鉄所).{0,18}(?:大型高炉|高炉を新設|生産能力を倍増)",
     r"\b(?:cancel(?:s|led|ed)?|scrap(?:s|ped)?|revis(?:e|es|ed)|postpon(?:e|es|ed)|delay(?:s|ed)?)\b.{0,55}\b(?:asset sales?|transaction terms|acquisition|construction|commissioning|project)\b",
     r"電炉.{0,12}(?:新設|転換|発注|延期|中止)|(?:事業譲渡|買収).{0,12}(?:撤回|条件変更|中止)",
     r"(?:製鉄所|粗鋼生産).{0,25}新電炉",

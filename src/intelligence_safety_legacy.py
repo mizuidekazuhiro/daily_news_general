@@ -194,6 +194,14 @@ def _update_identity_guard(existing: pipeline.Insight, articles: list[pipeline.A
     if not text:
         return False, "missing_source_text"
 
+    key = existing.insight_key.casefold()
+    bpsl = re.search(r"(?<![a-z0-9])bpsl(?![a-z0-9])|bhushan power|ブーシャン", text)
+    if "bpsl" in key and not (bpsl and "jsw" in text and ("jfe" in text or "インド合弁" in text)):
+        return False, "missing_jv_parties"
+    if key.startswith("jsw-jfe|") and "bpsl" not in key and bpsl:
+        return False, "different_jv_scope"
+    if "rooftop_solar" in key and re.search(r"fourth phase|phase (?:4|iv)|第4期", text):
+        return False, "separate_phase"
     if "bokaro" in existing.insight_key.casefold() and re.search(r"\b(iisco|burnpur)\b", text):
         return False, "ambiguous_sail_site"
     if not _company_guard(existing, text):
