@@ -182,6 +182,7 @@ def test_daily_run_marks_only_verified_articles(monkeypatch, tmp_path, rejection
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NOTION_TOKEN", "synthetic")
+    monkeypatch.setenv("NOTION_INTELLIGENCE_DB_ID", "test-db")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
     monkeypatch.setenv("INTELLIGENCE_DRY_RUN", "false")
     monkeypatch.setattr(pipeline, "NotionClient", lambda _: Notion())
@@ -246,6 +247,7 @@ def production_entrypoint(monkeypatch, tmp_path, c, candidates):
     notion = Notion()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NOTION_TOKEN", "test-not-real")
+    monkeypatch.setenv("NOTION_INTELLIGENCE_DB_ID", "test-db")
     monkeypatch.setenv("OPENAI_API_KEY", "test-not-real")
     monkeypatch.setenv("INTELLIGENCE_DRY_RUN", "false")
     monkeypatch.setattr(pipeline, "NotionClient", lambda token: notion)

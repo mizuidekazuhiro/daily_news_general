@@ -37,7 +37,7 @@ from src.openai_json_client import OpenAIJsonClient
 JST = ZoneInfo("Asia/Tokyo")
 DEFAULT_NIKKEI_DB_ID = "354dec27-c9aa-803e-bef1-f446abac9b2e"
 DEFAULT_GENERAL_DB_ID = "2eddec27-c9aa-8022-9699-c36467fd9477"
-DEFAULT_INTELLIGENCE_DB_ID = "3f97b174-1c01-446c-8ebf-65e511f92621"
+DEFAULT_INTELLIGENCE_DB_ID = ""  # Require the launcher to resolve the destination.
 
 STEEL_LABEL_MARKERS = (
     "steel", "鉄鋼", "製鉄", "電炉", "tata", "jsw", "jindal", "sail",

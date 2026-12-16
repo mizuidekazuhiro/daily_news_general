@@ -114,3 +114,11 @@ def test_eaf_same_company_different_site():
     a = replace(article("a"), title="Nippon Steel Japan selects EAF equipment for Kyushu Works")
     assert _update_identity_guard(row, [a])[0]
     assert not _update_identity_guard(row, [replace(a, title="Nippon Steel Japan selects EAF for Slovakia")])[0]
+
+
+def test_no_implicit_project_target(monkeypatch):
+    monkeypatch.delenv("NOTION_INTELLIGENCE_DB_ID", raising=False)
+    monkeypatch.setenv("NOTION_TOKEN", "fake")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    with pytest.raises(RuntimeError, match="Resolve NOTION_INTELLIGENCE_DB_ID"):
+        pipeline.run()

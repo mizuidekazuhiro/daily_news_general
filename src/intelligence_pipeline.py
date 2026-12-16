@@ -23,7 +23,7 @@ JST = ZoneInfo("Asia/Tokyo")
 
 DEFAULT_NIKKEI_DB_ID = "354dec27-c9aa-803e-bef1-f446abac9b2e"
 DEFAULT_GENERAL_DB_ID = "2eddec27-c9aa-8022-9699-c36467fd9477"
-DEFAULT_INTELLIGENCE_DB_ID = "3f97b174-1c01-446c-8ebf-65e511f92621"
+DEFAULT_INTELLIGENCE_DB_ID = ""  # Resolved by setup or supplied explicitly by the caller.
 
 ALLOWED_COUNTRIES = {
     "India", "Japan", "China", "United States", "EU", "Vietnam", "Thailand",
@@ -481,6 +481,8 @@ def _load_general_articles(notion: NotionClient, db_id: str, cutoff: date, min_s
 
 
 def _load_existing_insights(notion: NotionClient, db_id: str, max_existing: int) -> list[Insight]:
+    if not db_id.strip():
+        raise RuntimeError("Resolve NOTION_INTELLIGENCE_DB_ID before loading projects")
     rows = notion.query_database(
         db_id,
         filter_obj={"property": "Status", "select": {"does_not_equal": "Closed"}},
@@ -924,6 +926,8 @@ def _run() -> dict[str, Any]:
     nikkei_db = _env_str("INTELLIGENCE_NIKKEI_DB_ID", DEFAULT_NIKKEI_DB_ID)
     general_db = _env_str("INTELLIGENCE_GENERAL_DB_ID", DEFAULT_GENERAL_DB_ID)
     intelligence_db = _env_str("NOTION_INTELLIGENCE_DB_ID", DEFAULT_INTELLIGENCE_DB_ID)
+    if not intelligence_db:
+        raise RuntimeError("Resolve NOTION_INTELLIGENCE_DB_ID before running Intelligence")
     model = _env_str("INTELLIGENCE_MODEL", "gpt-5-mini")
     lookback_days = max(1, _env_int("INTELLIGENCE_LOOKBACK_DAYS", 2))
     min_score = _env_float("INTELLIGENCE_MIN_IMPORTANCE_SCORE", 4.0)
