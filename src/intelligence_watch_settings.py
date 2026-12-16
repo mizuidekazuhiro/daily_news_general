@@ -152,7 +152,8 @@ class Settings:
                 or not set(c["firm_stages"]) <= set(c["stages"])):
             raise ValueError("Invalid state mapping")
         tags = {r["TagName"] for r in raw["rules"] if r.get("TagName")}
-        used = [*c["material"], *c["evidence"], *c["early"], *c.get("quiet", []), *c["exclude"], *c["stages"].values(),
+        used = [*c["material"], *c["evidence"], *c["early"], *c.get("signal_context", []),
+                *c.get("quiet", []), *c["exclude"], *c["stages"].values(),
                 *c["importance"].values()]
         for topic in self.topics.values():
             if not topic or not all(isinstance(group, list) and group for group in topic):

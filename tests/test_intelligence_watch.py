@@ -163,6 +163,14 @@ def test_background_reference_to_different_supplier():
     assert engine.route(dict(a, title="Example awards maker A"), DAY)["links"] == ["1"]
 
 
+def test_signal_needs_configured_subject_when_specified():
+    raw = sample()
+    c = json.loads(raw["policy"][0]["Condition"])
+    raw["policy"][0] = section("config", dict(c, signal_context=["product"]))
+    assert "T4" not in route(raw, "site study")["paths"]
+    assert route(raw, "site study widgets")["decision"] == "signal"
+
+
 def test_12_multiple_sources_one_capacity(journal):
     e=dict(project="p",occurred=DAY,level="confirmed_fact",stage="decision",status="Committed",early=False,
            fact_id="p1",country="c",product="x",process="f",startup="later",unit="t",

@@ -136,7 +136,9 @@ class Monitor:
         reasons = sorted(direct) + ["related:" + k for k in sorted(related)] + topics
         if topics:
             paths.add("T2")
-        if early and evidence:
+        context = c.get("signal_context")
+        concrete = evidence and (not context or bool(tags.intersection(context)) or bool(linked))
+        if early and concrete:
             paths.add("T4")
             reasons.append("early")
         sampled = int(key_for(a["id"])[:12], 16) % 10000 < c["explore_percent"] * 100
@@ -159,8 +161,6 @@ class Monitor:
             if novel:
                 paths.add("T3")
                 reasons.append("discovery")
-        if early and evidence and "T4" not in paths:
-            raise ValueError("Signal route required")
         if linked:
             reasons.append("followup")
             if not paths:
@@ -187,7 +187,7 @@ class Monitor:
             decision = "mention"
         elif excluded and not linked:
             decision = "explore" if sampled else "suppressed"
-        elif "T4" in paths and early:
+        elif "T4" in paths and early and concrete:
             decision = "signal"
         elif novel:
             decision = "discovery"
