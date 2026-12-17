@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
@@ -70,13 +71,13 @@ def render(stats, records, today):
             featured.update(entities)
             used.add(key)
             group = "初期兆候" if verdict["early"] else ("続報" if row["project"] else verdict["primary"] or "確認")
-            title = " ".join(article["title"].split())[:112]
+            title = " ".join(re.sub(r"</?(?:b|strong|em)>", "", html.unescape(article["title"]), flags=re.I).split())[:112]
             result.append(text(f"\n{date[5:]}　{group}　", bold=True))
             result.append(text(title, row["uid"]))
             if row["project"]:
                 result.append(text("　前回の記録", row["project"]))
             task = row["task"]
-            if not verdict.get("stage") and row["project"]:
+            if row["project"]:
                 task = "前回の発表と日付・契約先・数量を対照し、再報道か条件変更かを確認"
             result.append(text("\n"+task+"\n"))
             count += 1

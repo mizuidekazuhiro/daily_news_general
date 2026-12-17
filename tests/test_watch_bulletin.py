@@ -41,13 +41,13 @@ def test_scoped_sync(tmp_path):
 
 
 def test_windows_and_projects():
-    r = dict(uid=str(uuid4()),doc=json.dumps(dict(published="2026-12-17",title="EXAMPLE")),
+    r = dict(uid=str(uuid4()),doc=json.dumps(dict(published="2026-12-17",title="<b>EXAMPLE</b>")),
              result=json.dumps(dict(decision="signal",early=True)),task="check",
              project=str(uuid4()), state="続報候補",priority=0,digest="same")
     items = render(OK,[r,dict(r,uid=str(uuid4()))],date(2026,12,17))
     report = "".join(x["text"]["content"] for x in items)
     assert report.count("EXAMPLE")==1 and report.count("続報 1案件")==3
-    assert "初期兆候" in report
+    assert "初期兆候" in report and "<b>" not in report
 
 def test_follow_on_limits():
     from datetime import datetime, timezone
