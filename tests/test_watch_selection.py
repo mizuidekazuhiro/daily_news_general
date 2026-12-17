@@ -121,3 +121,16 @@ def test_selection_resume_update_and_configuration(tmp_path):
         upsert(db,dict(news("Report","Other"),id="1"),0)
         assert refresh_selection(db,new,DAY)["processed"]==1
         assert db.execute("select sum(selected) from selection").fetchone()[0]==2
+
+
+def test_provisional_and_cited_sources_do_not_create_fact_links():
+    from src.intelligence_watch_selection import references
+    preview=news("Report","Example site confirmed East widgets")
+    a=dict(preview,text="",coverage="BOILERPLATE")
+    s=build()
+    x=s.select(a,DAY,preview=preview)
+    assert x["selected"] and "PREVIEW" in x["paths"]
+    assert not x["entities"] and not x["projects"] and not x["events"]
+    s.references=references([{"id":"p","General Sources":[a["id"]]}])
+    x=s.select(a,DAY)
+    assert x["selected"] and x["sources"]==["p"] and not x["projects"]

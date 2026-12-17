@@ -347,7 +347,7 @@ def run(root, reader, owner, db, stats, now):
     from src.intelligence_watch_cases import assess
     if body_limit and owner.get("selection"):
         from src.intelligence_watch_selection import refresh_selection
-        stats["selection"]=refresh_selection(db,engine,day)
+        stats["selection"]=refresh_selection(db,engine,day,originals=originals)
         if stats["selection"]["pending"]:
             stats["alerts"].append("selection_pending")
     if body_limit and db.execute("SELECT 1 FROM sqlite_master WHERE name='assessment'").fetchone():

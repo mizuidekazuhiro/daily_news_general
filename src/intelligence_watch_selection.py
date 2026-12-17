@@ -60,10 +60,11 @@ def origin_hash(value):
 
 
 class Selector:
-    def __init__(self, engine, policy=None):
+    def __init__(self, engine, policy=None, references=None):
         self.base = engine
         self.cfg = engine.cfg
         self.projects = engine.projects
+        self.references=references or {}
         self.policy = policy or json.loads(Path(__file__).with_name("watch_selection.json").read_text("utf8"))
         self.policy = dict(self.policy)
         override=self.cfg.values.get("recall",{})
@@ -168,7 +169,7 @@ class Selector:
         ordered=[v[1] for k,v in sorted(matches.items(),key=lambda x:x[1][0],reverse=True)]
         return ordered, events
 
-    def select(self,a,as_of,baseline=None):
+    def select(self,a,as_of,baseline=None,preview=None):
         r=baseline if baseline is not None else self.base.route(a,as_of)
         c=self.base.c
         old=r["decision"] in ACTIVE
@@ -242,6 +243,14 @@ class Selector:
                 for k,_ in self.base.asset.find(normalize(a["title"]+" "+a["text"]))):
             paths.add("R08")
         if old:paths.add("LEGACY")
+        # A failed or incomplete retrieval must not erase a prior lead. Never
+        # copy participants, numbers or project matches from a preview into evidence.
+        if not only_stop and preview and not old and a["text"]!=preview.get("text"):
+            if self.base.route(preview,as_of)["decision"] in ACTIVE:
+                paths.add("PREVIEW")
+        sources=self.references.get(a["id"],[])
+        if sources and not only_stop:
+            paths.add("SOURCE")
         strong=(paths-{"R01","R02","R04","R10","LEGACY"})
         selected=bool(old or strong or t1 or "R10" in paths or active and ("R04" in paths or material or hits & {"weak","industry"}))
         if only_stop and not strong and not old:
@@ -276,7 +285,7 @@ class Selector:
                     coverage=a["coverage"],primary=r.get("primary"),early=r["early"],version=self.version,
                     headline=sorted(headline),investment=investment,
                     config=self.cfg.version,provisional=a["coverage"]!="FULL_TEXT_VERIFIED",
-                    prior=sorted(r["links"]),group=input_key(a),url=origin_hash(a.get("url")))
+                    prior=sorted(r["links"]),sources=sources,group=input_key(a),url=origin_hash(a.get("url")))
 
 
 def install(db):
@@ -291,6 +300,7 @@ def install(db):
     CREATE TABLE IF NOT EXISTS selection_queue(uid TEXT PRIMARY KEY,entered REAL,reason TEXT);
     CREATE TABLE IF NOT EXISTS selection_version(id INTEGER PRIMARY KEY,version TEXT);
     CREATE TABLE IF NOT EXISTS selection_sources(uid TEXT PRIMARY KEY,source TEXT);
+    CREATE TABLE IF NOT EXISTS selection_refs(uid TEXT PRIMARY KEY,projects TEXT);
     CREATE TABLE IF NOT EXISTS selection_sample(day TEXT,kind TEXT,uid TEXT,segment TEXT,
       population INTEGER,draws INTEGER,weight REAL,before TEXT,after TEXT,PRIMARY KEY(day,kind,uid));
     CREATE TRIGGER IF NOT EXISTS selection_dirty AFTER UPDATE OF doc,result,dirty ON archive
@@ -311,12 +321,12 @@ def put(db,selector,doc,today,strict=None,force=False):
     a=enriched(db,doc)
     uid=a["id"]
     revision=key_for([selector.version,selector.cfg.version,doc["title"],a["text"],a["coverage"],
-                      doc.get("edited"),doc.get("published"),doc.get("source")])
+                      doc.get("edited"),doc.get("published"),doc.get("source"),selector.references.get(uid),doc.get("text")])
     prev=db.execute("SELECT revision FROM selection WHERE uid=?",(uid,)).fetchone()
     if prev and prev[0]==revision and not force:
         db.execute("DELETE FROM selection_queue WHERE uid=?",(uid,))
         return
-    x=selector.select(a,today,strict)
+    x=selector.select(a,today,strict,doc)
     # Exact copies may share a display group. All source rows and local histories survive.
     lang="ja" if CJK.search(a["title"]) else "other"
     origin=db.execute("SELECT source FROM selection_sources WHERE uid=?",(uid,)).fetchone()
@@ -360,11 +370,29 @@ def audit(db,day):
     add("risk","priority",[u for _,_,u in sorted(high)],30)
 
 
-def refresh_selection(db,engine,today,limit=1500):
-    selector=Selector(engine)
+def references(rows):
+    refs=defaultdict(set)
+    for row in rows:
+        for field in ("General Sources","Nikkei Sources"):
+            for uid in row.get(field) or []:
+                refs[uid].add(row["id"])
+    return {u:sorted(ids) for u,ids in refs.items()}
+
+
+def refresh_selection(db,engine,today,limit=1500,originals=()):
+    refs=references(originals)
+    selector=Selector(engine,references=refs)
     install(db)
     stamp=time.time()
     with transaction(db):
+        prior_refs={u:json.loads(p) for u,p in db.execute("SELECT uid,projects FROM selection_refs")}
+        for uid in prior_refs.keys()|refs.keys():
+            if prior_refs.get(uid)!=refs.get(uid):
+                db.execute("INSERT OR IGNORE INTO selection_queue SELECT uid,?,'change' FROM archive WHERE uid=?",(stamp,uid))
+                if uid in refs:
+                    db.execute("INSERT OR REPLACE INTO selection_refs VALUES(?,?)",(uid,encode(refs[uid])))
+                else:
+                    db.execute("DELETE FROM selection_refs WHERE uid=?",(uid,))
         old=db.execute("SELECT version FROM selection_version WHERE id=1").fetchone()
         if not old or old[0]!=selector.version:
             db.execute("INSERT OR IGNORE INTO selection_queue SELECT uid,?,'rules' FROM archive",(stamp,))
