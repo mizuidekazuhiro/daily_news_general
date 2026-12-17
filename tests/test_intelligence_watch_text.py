@@ -79,6 +79,14 @@ def test_events(s,stage):
     assert next(extract("工場"+s))["stage"]==stage
 
 
+def test_related_links_are_not_business_facts():
+    s = "\n".join(["We strive to let you one step ahead","reported by writer",
+                   "A mill has commissioned a coating line.","Export volumes rose.",
+                   *["Other actor plans new project"]*5,"Address, 82445 R.O.C."])
+    assert quality(s,{})[1]=="A mill has commissioned a coating line.\nExport volumes rose."
+    assert "Other actor" in quality(s.replace("Address,","Location," ).replace("R.O.C.",""),{})[1]
+
+
 def test_boundaries_and_old_articles():
     assert "電炉" not in labels("leaf and hair")
     a=dict(coverage="FULL_TEXT_VERIFIED",text="電炉 100 kt",published="2025")

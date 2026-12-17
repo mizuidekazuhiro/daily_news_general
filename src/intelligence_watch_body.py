@@ -88,6 +88,12 @@ def document(rows, source):
 
 def quality(raw, meta, incomplete=False):
     lines = [s.strip() for s in raw.splitlines() if s.strip()]
+    # A syndicated template appends five unpunctuated headlines and an address.
+    # Only remove the complete signature, never cut a free-form article by length.
+    if (len(lines)>=8 and lines[0].startswith("We strive to let you one step")
+            and lines[-1].endswith("82445 R.O.C.") and "reported by" in lines[1]
+            and all(len(s)<180 and not s.endswith((".", "。")) for s in lines[-6:-1])):
+        lines=lines[2:-6]
     cleaned = "\n".join(s for s in lines if not NOISE.search(s))
     status = meta.get("Full Text Status")
     claim = meta.get("BodyHash")
@@ -105,7 +111,7 @@ def quality(raw, meta, incomplete=False):
         kind = "PARTIAL_TEXT"
     elif (exact and len(cleaned)>(180 if status=="saved" else 900)
           and len(re.findall(r"[。.!?」”]",cleaned))>=3 and len(cleaned)>len(raw)*.65
-          and not re.search(r"subscribe|footer|advertisement|copyright|browser|cookies|privacy policy|share price|log in|sign up|転載|ログイン|無料会員|記事一覧|your email|related articles",cleaned,re.I)
+          and not re.search(r"subscribe|footer|advertisement|copyright|browser|cookies|privacy policy|share price|log in|sign up|転載|ログイン|無料会員|記事一覧|your email|related articles|82445 R\.O\.C\.|directly to WhatsApp|straight in your inbox|investment adviser|financial instruments|for correction\.",cleaned,re.I)
           and not re.search(r"log in to|access denied|enable cookies|captcha|temporarily unavailable",cleaned,re.I)
           and re.search(r'[。.!?」”）)]\s*$',cleaned)):
         kind = "FULL_TEXT_VERIFIED"
@@ -145,6 +151,8 @@ def search(db,term):
 def store(db,a,raw,meta,partial=False,origin="blocks"):
     uid = a["id"]
     kind,clean = quality(raw,meta,partial)
+    if origin=="prior_excerpt" and kind.startswith("FULL_"):
+        kind="PARTIAL_TEXT"
     prev = db.execute("SELECT hash,quality,edited FROM body_store WHERE uid=?",(uid,)).fetchone()
     stamp,h = time.time(),DIGEST(clean)
     db.execute("INSERT OR REPLACE INTO body_store VALUES(?,?,?,?,?,?,?,?)",
@@ -164,14 +172,14 @@ def schedule(db,a,priority):
         (a['id'],priority,time.time()))
 
 
-def drain(db,request,limit,seconds=75):
+def drain(db,request,limit,seconds=150):
     from src.intelligence_watch_store import transaction
     start = time.monotonic()
     failures = done = 0
     for uid,doc,tries in db.execute("""SELECT q.uid,a.doc,q.attempts FROM body_queue q
        JOIN archive a USING(uid) WHERE attempts<3 AND due<=?
-       ORDER BY CASE WHEN entered<? THEN -1 ELSE priority END,entered,received DESC LIMIT ?""",
-       (time.time(),time.time()-7*86400,limit)).fetchall():
+       ORDER BY CASE WHEN priority=0 THEN 0 WHEN entered<? THEN 1 ELSE priority+1 END,
+                entered,received DESC LIMIT ?""",(time.time(),time.time()-7*86400,limit)).fetchall():
         if time.monotonic()-start>seconds or failures>=2:
             break
         a = json.loads(doc)

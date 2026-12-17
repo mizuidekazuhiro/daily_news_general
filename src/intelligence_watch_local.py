@@ -315,7 +315,7 @@ def run(root, reader, owner, db, stats, now):
                 first=engine.route(doc,day)
                 if first["links"] or first["notify"] or "T1" in first["paths"]:
                     schedule(db,doc,0)
-        stats["body"] = drain(db,reader.request,min(60,body_limit))
+        stats["body"] = drain(db,reader.request,min(120,body_limit))
         if stats["body"]["failed"] or stats["body"]["oldest_days"]>=3:
             stats["alerts"].append("body_queue")
     evaluate(db, engine, day, stats, owner["chunks"])
