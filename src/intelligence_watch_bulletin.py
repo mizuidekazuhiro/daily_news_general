@@ -40,7 +40,8 @@ def digest(parts):
 def render(stats, records, today):
     finished = datetime.fromisoformat(stats["finished"]).astimezone(JST)
     if (finished.date() != today or not stats["ok"] or stats["errors"] or stats["cached"]
-            or stats["unprocessed"] or stats["mode"] != "READ_ONLY_LOCAL"):
+            or stats["unprocessed"]> (stats.get("queue",0) if "platform" in stats else 0)
+            or stats.get("platform",{}).get("current",0) or stats["mode"] != "READ_ONLY_LOCAL"):
         raise ValueError("Require fresh complete scan")
     if "selection" in stats:
         return selection_report(stats, records, today)
@@ -113,6 +114,7 @@ def snapshot(root, today):
         if "selection" in stats:
             rows=db.execute("""SELECT s.*,a.doc,d.detail FROM selection s JOIN archive a USING(uid)
                 LEFT JOIN reading d USING(uid) WHERE a.dirty=0 AND s.day BETWEEN ? AND ?
+                AND NOT EXISTS (SELECT 1 FROM selection_queue q WHERE q.uid=s.uid)
                 ORDER BY s.score DESC,s.urgent DESC,s.day DESC,s.uid""",
                 (str(min(today.replace(day=1),today-timedelta(days=6))),str(today)))
             return render(stats,rows,today)
@@ -201,7 +203,7 @@ def main():
 
 def selection_report(stats,records,today):
     """The target is one managed paragraph. Bound its size, never the underlying selection."""
-    if stats["selection"]["pending"]:
+    if stats["selection"]["pending"] and stats.get("platform",{}).get("current")!=0:
         raise ValueError("Selection is incomplete")
     from collections import Counter
     rows=list(records)
@@ -262,7 +264,7 @@ def selection_report(stats,records,today):
         heading(label)
         before=len(used)
         for r in selected:
-            if len(used)-before>=limit or len(parts)>=80:
+            if len(used)-before>=limit or len(parts)>=(68 if "platform" in stats else 80):
                 break
             if r["grouping"] not in used and predicate(r,meta[r["uid"]]):
                 show(r)
@@ -294,6 +296,15 @@ def selection_report(stats,records,today):
     heading("08　本文の取得状況")
     b=stats["body"]
     parts.append(text(f'今回の取得 {b["fetched"]}　検索済み累計 {b["searched"]}（部分含む）　待ち {b["pending"]}　失敗 {b["failed"]}　AI精読なし。金額・能力は合算対象外。'))
+    if "platform" in stats:
+        p=stats["platform"]
+        if p["history"]:
+            parts.insert(1,text(f'過去 {p["history"]}件を再評価中。期間集計は処理済み分のみの暫定値です。\n'))
+        heading("09　継続調査 ｜ 根拠候補")
+        parts.append(text(p.get("brief","集計未完了")[:1750]))
+        for number,uid in p.get("links",[]):
+            if len(parts)<100 and re.fullmatch("[a-f0-9-]{32,36}",uid):
+                parts.append(text(f"　問{number}の最新資料",uid))
     if len(parts)>100:
         raise ValueError("Block budget exceeded")
     return parts

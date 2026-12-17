@@ -64,11 +64,16 @@ def assess(db,stats,now,originals):
     if "selection" in stats:
         grouping="coalesce(s.grouping,a.uid)"
         join="LEFT JOIN selection s USING(uid)"
-    cases = db.execute(f"""SELECT a.uid,{grouping} digest,a.doc,a.result,c.enter FROM candidates c
-      JOIN archive a USING(uid) {join} WHERE a.dirty=0 ORDER BY c.enter,a.uid""").fetchall()
+    if "platform" in stats:
+        from src.intelligence_watch_platform import decision
+        cases = db.execute("SELECT * FROM platform_intake ORDER BY enter,uid")
+    else:
+        cases = db.execute(f"""SELECT a.uid,{grouping} digest,a.doc,a.result,c.enter FROM candidates c
+          JOIN archive a USING(uid) {join} WHERE a.dirty=0 ORDER BY c.enter,a.uid""").fetchall()
     for row in cases:
         uid = row["uid"]
-        a,r = json.loads(row["doc"]),json.loads(row["result"])
+        a=json.loads(row["doc"])
+        r=json.loads(decision(row["result"]) if "platform" in stats else row["result"])
         key = row["digest"]
         dup = key in known
         known.add(key)
@@ -104,7 +109,8 @@ def assess(db,stats,now,originals):
         changed += int(not prior or prior["state"]!=state)
     db.execute("""CREATE VIEW IF NOT EXISTS worklist AS SELECT x.* FROM assessment x
       JOIN archive a USING(uid) WHERE a.dirty=0""")
-    stats["states"]=dict(db.execute("SELECT state,count(*) FROM worklist GROUP BY state"))
+    join_current=" JOIN platform_intake USING(uid)" if "platform" in stats else ""
+    stats["states"]=dict(db.execute("SELECT state,count(*) FROM worklist"+join_current+" GROUP BY state"))
     stats["processed_local"]=count
     stats["changed_local"]=changed
     stats["followups"]=stats["states"].get("続報候補",0)

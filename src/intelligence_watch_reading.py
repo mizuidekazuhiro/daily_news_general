@@ -139,16 +139,26 @@ def explain(a,r,projects,prior):
                 terms=terms,previous=prior.get("id") if prior else None,compared=compared,differences=diffs)
 
 
-def annotate(db,projects,cards):
+def annotate(db,projects,cards,platform=False):
     from src.intelligence_watch_body import enriched
     db.execute("""CREATE TABLE IF NOT EXISTS reading(uid TEXT PRIMARY KEY,hash TEXT,detail TEXT)""")
     db.execute("""CREATE TABLE IF NOT EXISTS reading_cache(uid TEXT PRIMARY KEY,signature TEXT)""")
     version=DIGEST(Path(__file__).read_text("utf8")+Path(__file__).with_name("watch_terms.json").read_text("utf8"))
     last = {}
-    rows = db.execute("""SELECT a.uid,a.doc,a.result,b.hash FROM archive a JOIN candidates USING(uid)
-         LEFT JOIN body_store b USING(uid) WHERE dirty=0 ORDER BY json_extract(doc,'$.published'),a.uid""").fetchall()
+    if platform:
+        from src.intelligence_watch_platform import decision
+        rows=db.execute("""SELECT i.uid,i.doc,i.result,b.hash FROM platform_intake i
+             LEFT JOIN body_store b USING(uid) ORDER BY i.day,i.uid""")
+    else:
+        rows = db.execute("""SELECT a.uid,a.doc,a.result,b.hash FROM archive a JOIN candidates USING(uid)
+             LEFT JOIN body_store b USING(uid) WHERE dirty=0 ORDER BY json_extract(doc,'$.published'),a.uid""").fetchall()
     for uid,doc,v,h in rows:
+        if platform:
+            v=decision(v)
         a,r = enriched(db,json.loads(doc)),json.loads(v)
+        provisional=not r["links"] and bool(r.get("comparison"))
+        if provisional:
+            r=dict(r,links=r["comparison"])
         pid = r["links"][0] if len(r["links"])==1 and r["decision"]!="check_identity" else None
         date = a["published"] or ""
         prior = last.get(pid)
@@ -159,11 +169,13 @@ def annotate(db,projects,cards):
                                      (prior["id"],DIGEST(prior["text"])) if prior else None],sort_keys=True))
         hit=db.execute("SELECT 1 FROM reading_cache JOIN reading USING(uid) WHERE uid=? AND signature=?",
                        (uid,signature)).fetchone()
-        if pid and date and a["coverage"]=="FULL_TEXT_VERIFIED":
+        if pid and date and a["coverage"]=="FULL_TEXT_VERIFIED" and not provisional:
             last[pid]=a
         if hit:
             continue
         info = explain(a,r,projects,prior)
+        if provisional and info.get("compared"):
+            info.update(tentative=True,note="案件同一性未確認の仮比較。"+info["note"])
         # Human-reviewed summaries expire on body or project change.
         card = cards.get(uid)
         if card and h and card["hash"]==h and card["project"]==pid and card["date"]==date and (

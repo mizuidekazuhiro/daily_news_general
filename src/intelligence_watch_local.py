@@ -69,11 +69,13 @@ def upsert(db, a, priority=2):
     doc = encode(a)
     # Group identical reports for display only. Evidence and row identity never collapse.
     digest = key_for([a["published"], normalize(a["title"]) or uid])
-    db.execute("""INSERT INTO archive VALUES(?,?,?,?,?,?,?,NULL)
-       ON CONFLICT(uid) DO UPDATE SET doc=excluded.doc,plain=excluded.plain,
-       digest=excluded.digest,dirty=excluded.dirty,received=excluded.received""",
-       (uid, a["source"], a.get("seen") or a["published"], doc,
-        normalize(a["title"] + " " + a["text"]), digest, priority))
+    data=(a.get("seen") or a["published"],doc,normalize(a["title"]+" "+a["text"]),digest,priority)
+    # SQLite can propagate an outer UPSERT conflict policy to queue triggers.
+    # An edit to an already queued article must keep its original queue entry.
+    if previous:
+        db.execute("UPDATE archive SET received=?,doc=?,plain=?,digest=?,dirty=? WHERE uid=?",(*data,uid))
+    else:
+        db.execute("INSERT INTO archive VALUES(?,?,?,?,?,?,?,NULL)",(uid,a["source"],*data))
     return int(not previous)
 
 
@@ -176,7 +178,8 @@ def read_feed(target, approved):
 
 def evaluate(db, engine, day, stats, limit):
     for _ in range(limit):
-        rows = db.execute("SELECT * FROM archive WHERE dirty>0 ORDER BY dirty DESC,received DESC LIMIT 250").fetchall()
+        rows = db.execute("""SELECT * FROM archive WHERE dirty>0 ORDER BY
+           substr(json_extract(doc,'$.published'),1,10)=? DESC,dirty DESC,received DESC LIMIT 250""",(day,)).fetchall()
         if not rows:
             break
         with transaction(db):
@@ -324,7 +327,18 @@ def run(root, reader, owner, db, stats, now):
                 if first["links"] or first["notify"] or "T1" in first["paths"] or (
                         screening and screening.select(doc,day,first)["critical"]):
                     schedule(db,doc,0)
-        stats["body"] = drain(db,reader.request,min(120,body_limit))
+        if screening and owner.get("platform"):
+            from src import intelligence_watch_platform as platform
+            from src.intelligence_watch_selection import install
+            install(db)
+            platform.install(db)
+            with transaction(db):
+                platform.prepare(db,now)
+            ordered,lanes=platform.batch(db,now,min(120,body_limit))
+            stats["body"]=drain(db,reader.request,min(120,body_limit),ordered=ordered)
+            stats["body"]["lanes"]=lanes
+        else:
+            stats["body"] = drain(db,reader.request,min(120,body_limit))
         from src.intelligence_watch_body import refresh_boundaries
         with transaction(db):
             stats["body"]["rechecked"] = refresh_boundaries(db)
@@ -333,7 +347,7 @@ def run(root, reader, owner, db, stats, now):
             "SELECT count(*) FROM body_guard WHERE reasons!='{}'").fetchone()[0]
         if stats["body"]["boundary_pending"]:
             stats["alerts"].append("boundary_queue")
-        if stats["body"]["failed"] or stats["body"]["oldest_days"]>=3:
+        if stats["body"]["failed"] or (stats["body"]["oldest_days"]>=3 and not owner.get("platform")):
             stats["alerts"].append("body_queue")
     evaluate(db, engine, day, stats, owner["chunks"])
     stats["entities"] = list(brief(db,cfg,engine,owner["feeds"]))
@@ -347,7 +361,14 @@ def run(root, reader, owner, db, stats, now):
     from src.intelligence_watch_cases import assess
     if body_limit and owner.get("selection"):
         from src.intelligence_watch_selection import refresh_selection
+        if owner.get("platform"):
+            with transaction(db):
+                platform.schedule_day(db,day,screening.version)
         stats["selection"]=refresh_selection(db,engine,day,originals=originals)
+        if owner.get("platform"):
+            with transaction(db):
+                platform.retain(db,engine,day)
+            stats["platform"]=platform.status(db,day)
         if stats["selection"]["pending"]:
             stats["alerts"].append("selection_pending")
     if body_limit and db.execute("SELECT 1 FROM sqlite_master WHERE name='assessment'").fetchone():
@@ -362,7 +383,7 @@ def run(root, reader, owner, db, stats, now):
         if cards_path.exists() and sha256(cards_path.read_bytes()).hexdigest()==owner.get("notes_sha"):
             cards=json.loads(cards_path.read_text("utf8"))
         with transaction(db):
-            annotate(db,projects,cards)
+            annotate(db,projects,cards,"platform" in stats)
             if "selection" in stats:
                 checked={}
                 for uid,card in cards.items():
@@ -374,6 +395,11 @@ def run(root, reader, owner, db, stats, now):
                         (k,h)).fetchone() for k,h in bodies.items()):
                         checked[uid]=card["note"]
                 stats["selection"]["notes"]=checked
+        if "platform" in stats:
+            from src.intelligence_watch_research import update
+            update(db,reader.request,owner,now,stats,{
+                "entity":{r["id"]:r for r in cfg.raw["entities"]},
+                "project":{r["id"]:r for r in originals}})
         stats["body"].update(dict(db.execute("SELECT quality,count(*) FROM body_store GROUP BY quality")))
         stats["body"]["searched"] = db.execute("""SELECT count(*) FROM archive a JOIN body_store b USING(uid)
             WHERE a.dirty=0 AND b.clean<>'' AND b.edited IS json_extract(a.doc,'$.edited')""").fetchone()[0]
@@ -460,6 +486,14 @@ def main():
                  sha=owner["sha"])
     with exclusive(root), closing(Inbox(root/"watch.db")) as q:
         db = connect(q)
+        import sys
+        if sys.argv[1:]==["--backfill"]:
+            from src.intelligence_watch_platform import backfill
+            if not owner.get("backfill_enabled") or not owner.get("platform") or not 12<=now.hour<20:
+                raise RuntimeError("Backfill disabled or outside window")
+            result=backfill(db,client,now)
+            atomic(root/"backfill.json",encode(result))
+            return 2 if result["failed"] else 0
         try:
             seed(db,root/"articles.jsonl",owner["digest"],owner["since"])
             run(root,Reader(client,catalog),owner,db,stats,now)
@@ -477,6 +511,8 @@ def main():
             public={k:v for k,v in stats.items() if k!="entities"}
             if "selection" in public:
                 public["selection"]={k:v for k,v in public["selection"].items() if k!="notes"}
+            if "platform" in public:
+                public["platform"]={k:v for k,v in public["platform"].items() if k!="brief"}
             f.write(encode(public)+"\n")
         return 0 if stats["ok"] else 2
 

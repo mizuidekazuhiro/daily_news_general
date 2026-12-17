@@ -229,27 +229,38 @@ def schedule(db,a,priority):
         (a['id'],priority,time.time()))
 
 
-def drain(db,request,limit,seconds=150):
+def drain(db,request,limit,seconds=150,ordered=None):
     from src.intelligence_watch_store import transaction
     start = time.monotonic()
     failures = done = 0
-    for uid,doc,tries in db.execute("""SELECT q.uid,a.doc,q.attempts FROM body_queue q
+    rows=ordered if ordered is not None else db.execute("""SELECT q.uid,a.doc,q.attempts FROM body_queue q
        JOIN archive a USING(uid) WHERE attempts<3 AND due<=?
        ORDER BY CASE WHEN priority=0 THEN 0 WHEN entered<? THEN 1 ELSE priority+1 END,
-                entered,received DESC LIMIT ?""",(time.time(),time.time()-7*86400,limit)).fetchall():
+                entered,received DESC LIMIT ?""",(time.time(),time.time()-7*86400,limit)).fetchall()
+    stamp=time.time()
+    for uid,doc,tries,*lane in rows[:limit]:
         if time.monotonic()-start>seconds or failures>=2:
             break
         a = json.loads(doc)
         try:
             linked = []
             raw,partial = document(children(request,uid),a["source"],linked)
+            meta=a
+            if lane:
+                proof=db.execute("SELECT meta FROM body_proof WHERE uid=? AND edited=?",(uid,a["edited"])).fetchone()
+                if proof:
+                    meta={**json.loads(proof[0]),**a}
             with transaction(db):
-                store(db,a,raw,a,partial,linked=linked)
+                store(db,a,raw,meta,partial,linked=linked)
+                if lane:
+                    db.execute("INSERT INTO platform_batch VALUES(?,?,?,?,?)",(stamp,uid,lane[0],tries,"read"))
             done += 1
         except Exception as exc:
             db.execute("UPDATE body_queue SET attempts=attempts+1,due=?,error=? WHERE uid=?",
                        (time.time()+3600*2**tries,type(exc).__name__,uid))
             failures += 1
+            if lane:
+                db.execute("INSERT INTO platform_batch VALUES(?,?,?,?,?)",(stamp,uid,lane[0],tries,type(exc).__name__))
     backlog,oldest = db.execute("SELECT count(*),min(entered) FROM body_queue").fetchone()
     return dict(fetched=done,failed=failures,pending=backlog,oldest_days=int((time.time()-oldest)/86400) if oldest else 0)
 

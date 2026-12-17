@@ -74,6 +74,10 @@ def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
                 '<p>取得・処理状況　'+escape(str(stats["errors"] + stats["alerts"]) if stats["errors"] or stats["alerts"] else '正常')+'</p>',
                 '<p>監視候補と確定イベントを分離。投資額・能力・純増は合計しない。取引関係は未確認。</p>']
         if selection:
+            if "platform" in stats:
+                html.append(f'<p>共通候補 {stats["platform"]["intake"]}件。上記の候補保存は旧経路。再評価中は期間集計も暫定。</p>')
+                html.append('<details><summary>継続調査</summary><pre style="white-space:pre-wrap">'+
+                            escape(stats["platform"].get("brief",""))+'</pre></details>')
             html.extend(ranked(db,start,str(now.date()),stats["selection"]))
         states = {x["uid"]:x for x in db.execute("SELECT * FROM worklist")} if "states" in stats else {}
         html.append("<h2>01　優先して確認</h2>")
@@ -193,6 +197,7 @@ def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
 def ranked(db,start,end,s):
     rows=db.execute("""SELECT s.*,a.doc FROM selection s JOIN archive a USING(uid)
         WHERE a.dirty=0 AND s.day BETWEEN ? AND ? AND s.selected
+        AND NOT EXISTS (SELECT 1 FROM selection_queue q WHERE q.uid=s.uid)
         ORDER BY s.score DESC,s.urgent DESC,s.day DESC,s.uid""",(start,end)).fetchall()
     yield f'<h2>選定結果　{len(rows)}記事</h2><p>旧条件外から追加 {sum(not r["legacy"] for r in rows)}　再評価待ち {s["pending"]}　<a href="selection.html">見逃し監査・保留一覧</a></p>'
     yield '<p>点数 → 優先区分 → 公表日 → ID順。上位5組の後に全候補を収録。以下の従来集計とは重複あり。</p>'
