@@ -32,6 +32,27 @@ def review(title, approved, category=TRIAL):
     return call(category, PROMPT+json.dumps([title],ensure_ascii=False),SCHEMA,900)
 
 
+def literal_pair(title, result):
+    """Recover a complete literal amount only for a single unambiguous occurrence."""
+    value = result["value"]
+    if not value or not re.fullmatch(r"\d+(?:,\d{3})*(?:\.\d+)?", value):
+        return None
+    matches = list(re.finditer(
+        r"(?<![\d.,])(?P<currency>(?:[A-Z]{1,3})?[$€£¥₹])?\s*"
+        + re.escape(value) +
+        r"(?!\d|[,.]\d)(?P<suffix>\s*(?:(?:billion|million|trillion|bn|[KMB])(?![A-Za-z])|%))?",
+        title))
+    if len(matches) != 1:
+        return None
+    m = matches[0]
+    currency, suffix = m["currency"] or "", m["suffix"] or ""
+    if not currency and suffix != "%":
+        return None
+    if re.match(r"\s*(?:/|per\b)", title[m.end():], re.I):
+        return None
+    return value, (currency+suffix).strip()
+
+
 def validate(title, result):
     quote = result["source"]
     missing = [k for k in FIELDS[:8] if result[k] and result[k] not in quote]
@@ -40,9 +61,6 @@ def validate(title, result):
     value = result["value"]
     if value and not result["unit"]:
         missing.append("unit")
-    if value and re.search(r"[$€£¥₹]\s*"+re.escape(value),title):
-        if not any(x in result["unit"] for x in "$€£¥₹"):
-            missing.append("unit")
     if result.get("unit") and value:
         unit = re.sub(r"\s+","",result["unit"])
         original = re.sub(r"\s+","",quote)
@@ -53,6 +71,12 @@ def validate(title, result):
     if value and (not re.fullmatch(r"[\d,.]+",value) or not re.search(
             r"(?<![\d.,])"+re.escape(value)+r"(?!\d|[,.]\d)",title)):
         missing.append("value")
+    pair = literal_pair(title, result)
+    if pair and re.sub(r"\s+", "", pair[1]) != re.sub(r"\s+", "", result["unit"]):
+        missing.append("unit")
+    currencies = set(re.findall(r"((?:[A-Z]{1,3})?[$€£¥₹])\s*"+re.escape(value)+r"(?!\d|[,.]\d)",title))
+    if value and currencies and (len(currencies)>1 or not result["unit"].startswith(next(iter(currencies)))):
+        missing.append("unit")
     return sorted(set(missing))
 
 

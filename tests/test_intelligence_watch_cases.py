@@ -115,3 +115,14 @@ def test_invalid_evidence():
     assert "value" in validate(v["source"],v)
     assert "unit" in validate(v["source"],v)
     assert not company(v["source"],v,[])
+
+@pytest.mark.parametrize("amount,unit", [("$59M","$M"),("NT$59bn","NT$bn"),("$59 billion","$ billion"),("59%","%")])
+def test_currency_and_scale_bound_to_source(amount,unit):
+    from src.intelligence_watch_trial import literal_pair
+    v=dict(actor="",entity_type="other",source=amount,value="59",unit="",
+           partner="",period="",product="",place="",asset="")
+    assert literal_pair(amount,v)==("59",unit)
+    assert "unit" in validate(amount,dict(v,unit=unit.lstrip("NT$%")))
+    assert validate(amount,dict(v,unit=unit))==[]
+    assert literal_pair(amount+" 59",v) is None
+    assert literal_pair(amount+"/ton",v) is None
