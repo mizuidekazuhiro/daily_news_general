@@ -14,6 +14,15 @@ from test_intelligence_watch import sample, doc, DAY
 from collections import Counter
 
 
+def test_preserve_thousands_in_anchor():
+    from src.intelligence_watch import alternatives, Lexicon
+    tokens = alternatives("12,000 units|別名、A,B,1,234,567")
+    assert tokens == ["12,000 units", "別名", "A", "B", "1,234,567"]
+    index = Lexicon({"target": tokens})
+    assert not index.find("12 unrelated 70,000 units")
+    assert index.find("12,000 units") == {"target"}
+
+
 def fact(**kw):
     v=dict(project="P",asset="furnace",product="product",as_of="2026-01-01",stage="投資決定",
            existing=450,after=950,status="Committed",source="S",unit="10kt/y",country="A",kind="capacity")

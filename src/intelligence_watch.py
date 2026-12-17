@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, timedelta
+import re
 
 from src.intelligence_identity import normalize
 from src.intelligence_watch_settings import DIMENSIONS, TIERS, key_for, split, terms
@@ -62,6 +63,11 @@ def article(row, source, body=None):
                 processed=bool(row.get("Intelligence Processed")))
 
 
+def alternatives(text):
+    """Keep thousands separators inside evidence, never accept a truncated amount."""
+    return [s.strip() for s in re.split(r"[|\n、]|(?<!\d),|,(?!\d{3}(?!\d))", text or "") if s.strip()]
+
+
 def project_index(rows):
     """Only explicit site/equipment/phase anchors can select an existing project."""
     result = {}
@@ -70,8 +76,8 @@ def project_index(rows):
             raise ValueError("Duplicate project")
         result[row["id"]] = dict(key=row["Insight Key"], name=row["Insight"], status=row["Status"],
             entities=set(row.get("Watch Entities", [])), since=row.get("created", "")[:10],
-            anchors=[split(group) for group in (row.get("Watch Anchors") or "").splitlines() if group.strip()],
-            headline=split(row.get("Watch Headline")), facts=row.get("Key Facts", ""),
+            anchors=[alternatives(group) for group in (row.get("Watch Anchors") or "").splitlines() if group.strip()],
+            headline=alternatives(row.get("Watch Headline")), facts=row.get("Key Facts", ""),
             updated=row.get("Last Updated"))
     return result
 
