@@ -195,11 +195,16 @@ def store(db,a,raw,meta,partial=False,origin="blocks",linked=(),*,replay=False):
         kind="PARTIAL_TEXT"
     prev = db.execute("SELECT hash,quality,edited FROM body_store WHERE uid=?",(uid,)).fetchone()
     stamp,h = time.time(),DIGEST(clean)
-    db.execute("""INSERT INTO body_store VALUES(?,?,?,?,?,?,?,?)
-        ON CONFLICT(uid) DO UPDATE SET edited=excluded.edited,quality=excluded.quality,
-        raw=excluded.raw,clean=excluded.clean,hash=excluded.hash,
-        fetched=CASE WHEN ? THEN fetched ELSE excluded.fetched END,origin=excluded.origin""",
-        (uid,a["edited"],kind,raw,clean,h,stamp,origin,int(replay)))
+    # The DO UPDATE arm forces ABORT even inside the selection_text trigger.
+    # Plain UPDATE preserves that trigger's INSERT OR IGNORE and queue age.
+    # All callers hold the single-writer lock and a transaction.
+    if prev:
+        db.execute("""UPDATE body_store SET edited=?,quality=?,raw=?,clean=?,hash=?,
+            fetched=CASE WHEN ? THEN fetched ELSE ? END,origin=? WHERE uid=?""",
+            (a["edited"],kind,raw,clean,h,int(replay),stamp,origin,uid))
+    else:
+        db.execute("INSERT INTO body_store VALUES(?,?,?,?,?,?,?,?)",
+                   (uid,a["edited"],kind,raw,clean,h,stamp,origin))
     db.execute("INSERT INTO body_log VALUES(?,?,?,?)",(uid,h,kind,stamp))
     if not replay or not prev or tuple(prev)!=(h,kind,a["edited"]):
         plain = normalize(a["title"]+" "+clean)

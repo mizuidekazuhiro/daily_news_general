@@ -88,3 +88,17 @@ def test_published_link_roundtrip():
     assert publication_url(link)=="https://example.org/a+b?q=x%20y%2Bz#s+v"
     assert publication_url(publication_url(link))==publication_url(link)
     assert publication_url("https://example.org/x+y")=="https://example.org/x+y"
+
+
+def test_body_correction_while_already_queued(db):
+    article=add(db)
+    store(db,article,"first report",article)
+    db.execute("INSERT OR IGNORE INTO selection_queue VALUES('a',123,'new')")
+    first=tuple(db.execute("SELECT * FROM selection_queue WHERE uid='a'").fetchone())
+    stamp=db.execute("SELECT fetched FROM body_store WHERE uid='a'").fetchone()[0]
+    store(db,article,"corrected report",article,replay=True)
+    assert [tuple(x) for x in db.execute("SELECT * FROM selection_queue WHERE uid='a'")]==[first]
+    assert tuple(db.execute("SELECT fetched,raw FROM body_store WHERE uid='a'").fetchone())==(stamp,"corrected report")
+    db.execute("DELETE FROM selection_queue WHERE uid='a'")
+    store(db,article,"a later correction",article,replay=True)
+    assert db.execute("SELECT reason FROM selection_queue WHERE uid='a'").fetchone()[0]=="text"
