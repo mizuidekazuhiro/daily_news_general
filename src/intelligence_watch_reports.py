@@ -5,6 +5,7 @@ from html import escape
 import json
 from urllib.parse import urlsplit
 from src.intelligence_watch_local import atomic
+from src.intelligence_watch_cases import action
 
 
 def link(a):
@@ -34,7 +35,8 @@ def profiles(entities):
         yield "<details><summary>"+escape(row["watch"]+"　"+row["name"])+"</summary>"
         for key,caption in (("registered_terms","登録名"),("active_queries","既存の検索"),
                             ("query_terms","照合前の語句"),("search_review","検索案・未実行"),
-                            ("conflict","同名注意"),("co_mentions","共起企業"),("tags","関連語")):
+                            ("conflict","同名注意"),("co_mentions","共起企業"),("tags","関連語"),
+                            ("cases","登録済み照合案件"),("origins","開示・情報源候補")):
             values = [v[0] if isinstance(v,(list,tuple)) else v for v in row[key]]
             yield escape(caption+"　"+(" / ".join(values) or "なし"))+"<br>"
         for item in row["evidence"]:
@@ -42,12 +44,15 @@ def profiles(entities):
         yield "</details>"
 
 
-def publish(root, db, stats, now, cfg, confirmed=None):
+def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
+    projects = projects or {}
     outputs = []
     for label, name, days in (("日次","daily",1),("週次","weekly",7),("月次","monthly",30)):
         start = str(now.date()-timedelta(days=days-1))
         # The daily morning issue includes yesterday's late articles.
         start = str(now.date()-timedelta(days=1)) if days == 1 else start
+        if days==30:
+            start=str(now.date().replace(day=1))
         rows = db.execute("""SELECT c.*,a.doc,a.result,a.received FROM candidates c JOIN archive a USING(uid)
           WHERE c.state IN ('proposal','legacy','mention') AND a.dirty=0
           AND (substr(json_extract(a.doc,'$.published'),1,10)>=? OR substr(a.received,1,10)>=?)
@@ -60,53 +65,101 @@ def publish(root, db, stats, now, cfg, confirmed=None):
                 '<style>body{max-width:940px;padding:4%;margin:auto;font:16px/1.7 sans-serif;color:#161616}a{color:inherit}h2,article{border-top:1px solid #bbb;padding:10px 0}small{color:#555}article{overflow-wrap:anywhere}</style>',
                 '<a href="daily.html">日次</a>　<a href="weekly.html">週次</a>　<a href="monthly.html">月次</a>',
                 f'<h1>企業監視　{label}</h1>{start} 〜 {now:%Y-%m-%d %H:%M} JST　公表日または保存日',
-                f'<p>新着 {stats["new_articles"]}　新規候補 {stats["added"]}　照合待ち {stats["queue"]}　保留累計 {stats["pending"]}</p>',
+                f'<p>今回の取得差分 {stats["new_articles"]}　新規候補 {stats["added"]}　照合待ち {stats["queue"]}　候補保存 {stats["pending"]}</p>',
                 '<p>取得・処理状況　'+escape(str(stats["errors"] + stats["alerts"]) if stats["errors"] or stats["alerts"] else '正常')+'</p>',
                 '<p>監視候補と確定イベントを分離。投資額・能力・純増は合計しない。取引関係は未確認。</p>']
+        states = {x["uid"]:x for x in db.execute("SELECT * FROM worklist")} if "states" in stats else {}
+        html.append("<h2>01　優先して確認</h2>")
+        featured = []
+        for group in groups.values():
+            row,a,r = group[0]
+            case = states.get(row["uid"])
+            if case and case["state"]=="続報候補":
+                p = projects.get(case["project"])
+                if p and case["project"] not in featured:
+                    featured.append(case["project"])
+                    html.append('<a href="#n'+escape(row["uid"])+'">'+escape(p["name"])+"</a>　"+
+                                escape(action(r))+"<br>")
+            if len(featured)>=5:
+                break
+        if not featured:
+            html.append("障害のため判定保留" if stats["errors"] else "優先表示する続報候補なし")
         html.append(confirmed_section(confirmed,start,str(now.date())))
+        if days>1 and "states" in stats:
+            prior_end=now.date().replace(day=1) if days==30 else now.date()-timedelta(days=6)
+            prior_start=(prior_end-timedelta(days=1)).replace(day=1) if days==30 else prior_end-timedelta(days=7)
+            def volume(a,b):
+                return db.execute("""SELECT count(distinct digest) FROM archive JOIN worklist USING(uid)
+                   WHERE substr(json_extract(doc,'$.published'),1,10) BETWEEN ? AND ?
+                   AND state NOT IN ('重複','除外')""",(str(a),str(b))).fetchone()[0]
+            html.append("<h2>期間比較</h2>"+("月初来・前月全期間" if days==30 else "直近7日・前の7日")+
+                        f'　公表日基準の候補 {volume(start,now.date())} 件 ／ {volume(prior_start,prior_end-timedelta(days=1))} 件。')
+            html.append("取得範囲・評価済み履歴に差があるため増減率は算出しません。")
         html.extend(profiles(stats.get("entities", [])))
         html.append("<h2>監視候補・情報源</h2>")
         for key, record in stats["sources"].items():
             label_text = stats.get("feeds",{}).get(key,key)
             result = "間隔内・取得省略" if record.get("skipped") else f'受信 {record["rows"]} / 新着 {record["new"]}'
             html.append(f'<small>{escape(label_text)}　{result}</small>　')
-        owners, topics = Counter(), Counter()
+        owners, topics, areas, stages = Counter(), Counter(), Counter(), Counter()
+        area = {r["TagName"] for r in cfg.rules if r.get("RuleType")=="country"}
         sections = {}
         for group in groups.values():
             row,a,r = group[0]
             owners.update(cfg.people[k]["Name"] for k in r["entities"] if k in cfg.people)
             topics.update(x for x in r["reasons"] if x in cfg.topics)
-            if row["state"]=="mention":
+            areas.update(area.intersection(r["tags"]))
+            if r["stage"]:
+                stages[r["stage"]]+=1
+            case=states.get(row["uid"])
+            if case and case["state"]=="続報候補":
+                section="02　既存案件の進捗候補"
+            elif row["state"]=="mention":
                 section = "重点企業・軽微な言及"
             elif r["decision"]=="check_identity":
-                section = "企業・案件の同定待ち"
+                section = "09　同定と確認事項"
             elif r["early"]:
-                section = "初期兆候・事業化の確認"
+                section = "08　初期兆候・事業化の確認"
+            elif r["stage"] in ("中止","延期"):
+                section = "06　事業リスクの確認"
             elif "T1" in r["paths"]:
-                section = "重点企業の動き"
+                section = "03　重点企業の動き"
             elif r["links"]:
-                section = "既存案件の続報候補"
+                section = "既存案件の参考資料"
+            elif r["stage"] in ("着工","正式契約候補"):
+                section = "04　営業機会の調査"
+            elif r["stage"]=="投資決定":
+                section = "05　投資・協業の調査"
             elif r["primary"]=="T2":
                 section = "重点市場・競合投資の確認"
             elif r["primary"]=="T3":
-                section = "新規探索・営業／投資仮説の調査対象"
+                section = "07　新規探索・事業主体の確認"
             else:
                 section = "旧経路の選定・処理済み"
             info = "　".join([a["published"] or "公表日不明", "/".join(r["paths"]),r["importance"],
                     r["stage"] or "段階未確認",str(a["source"]), "再確認案 "+(r["next_check"] or "未定")])
             tags = " ・ ".join(r["tags"])
             parts = [escape(info),link(a),escape(tags), "旧経路処理済" if row["state"]=="legacy" else "未確定"]
+            if case:
+                parts += [escape(case["state"]+"　"+case["reason"]),escape("次の確認　"+case["task"])]
+                p=projects.get(case["project"])
+                if p:
+                    parts.append(link(dict(id=case["project"],title=p["name"])))
+                    parts.append("前回記録　"+escape((p["facts"] or "未記録")[:230]))
             for _,other,_ in group[1:]:
                 parts.append(link(other))
-            sections.setdefault(section,[]).append("<article>"+"<br>".join(parts)+"</article>")
+            sections.setdefault(section,[]).append('<article id="n'+escape(row["uid"])+'">'+"<br>".join(parts)+"</article>")
         html += ["<h2>企業別・重点分野別の記事候補</h2>",
-                 escape("　".join(f"{s} {n}" for c in (owners,topics) for s,n in c.most_common())) or "該当なし"]
+                 escape("　".join(f"{s} {n}" for c in (owners,topics,areas,stages) for s,n in c.most_common())) or "該当なし"]
         if days>1:
             html.append("<p>次の確認　設備契約・稼働時期・競合の対象製品・輸入代替の条件を原文で照合。未確認の商機とリスクは仮説として扱う。</p>")
         if not sections:
             html.append("集計保留" if stats["errors"] else "対象期間の新しい候補なし")
-        for title,items in sections.items():
+        if days==30:
+            html.append("<p>国・製品別の純増と投資額は構造化された根拠が不足し不明。今後3〜12カ月は実出荷、既設ラインの停止、原料の調達港、現地化による代替範囲を確認。</p>")
+        for title,items in sorted(sections.items()):
             html.extend([f"<h2>{title}　{len(items)}</h2>",*items])
+        html.append("<h2>10　監視状況・全期間</h2>"+escape("　".join(f"{k} {v}" for k,v in stats.get("states",{}).items())))
         html.append("</html>")
         path = root/(name+".html")
         atomic(path,"".join(html))

@@ -103,24 +103,38 @@ def invalidate(db, cfg, projects):
     # Compare the effective business data, not editor timestamps.
     def content(r):
         return {k: v for k, v in r.items() if k not in ("edited","created","UpdatedAt")}
+    shared = [cfg.patterns, cfg.topics, cfg.values, [content(r) for r in cfg.rules]]
+    specs = {k: [sorted(v["entities"]), v["anchors"], v["headline"], v["status"], v["since"]]
+             for k,v in projects.items()}
     now = {"entities": {k: content(r) for k, r in cfg.people.items()},
-           "shared": key_for([cfg.patterns, cfg.topics, cfg.values, [content(r) for r in cfg.rules],
-                               [[k, sorted(v["entities"]), v["anchors"], v["headline"], v["status"]]
-                                for k,v in sorted(projects.items())]])}
+           "shared": key_for(shared), "specs": specs}
     old = get(db, "effective")
+    # Upgrade a known empty-anchor snapshot only after proving its full old fingerprint.
+    if old and "specs" not in old:
+        baseline = [[k, [], [], [], projects[k]["status"]] for k in sorted(projects)]
+        if old["shared"] == key_for([*shared,baseline]):
+            old.update(shared=now["shared"],specs={})
     with transaction(db):
         if old and old["shared"] != now["shared"]:
             db.execute("UPDATE archive SET dirty=1 WHERE dirty=0")
         elif old:
+            changed = set()
+            for pid in old["specs"].keys() | specs.keys():
+                if old["specs"].get(pid) != specs.get(pid):
+                    for snapshot in (old,now):
+                        changed.update(snapshot["specs"].get(pid,[[]])[0])
+            words = set()
             for k in old["entities"].keys() | now["entities"].keys():
                 rows = [s["entities"].get(k) for s in (old,now)]
-                if rows[0] != rows[1]:
-                    words = {normalize(t) for r in rows if r for t in terms(r)}
+                if rows[0] != rows[1] or k in changed:
+                    words.update(normalize(t) for r in rows if r for t in terms(r))
                     for child, parent, *_ in cfg.links:
                         if k == parent:
                             words.update(normalize(t) for t in terms(cfg.people[child]))
-                    for word in words:
-                        db.execute("UPDATE archive SET dirty=1 WHERE dirty=0 AND instr(plain,?)>0", (word,))
+            if words:
+                db.create_function("affected",1,lambda s: any(w in s for w in words))
+                db.execute("UPDATE archive SET dirty=1 WHERE dirty=0 AND affected(plain)")
+                db.create_function("affected",1,None)
         save(db, "effective", now)
 
 
@@ -129,6 +143,9 @@ def pull(db, source, items, stamp, stats):
     with transaction(db):
         for a in items:
             total += 1
+            changed = db.execute("SELECT doc FROM archive WHERE uid=?",(a["id"],)).fetchone()
+            if changed and json.loads(changed[0]) != a:
+                stats["updated_articles"] = stats.get("updated_articles",0)+1
             fresh += upsert(db, a)
         db.execute("INSERT INTO status_log VALUES(?,?,1,?,?)", (source, stamp, total, str(fresh)))
         save(db, source, datetime.fromtimestamp(stamp, timezone.utc).isoformat())
@@ -202,7 +219,13 @@ def brief(db, cfg, engine, approved):
         query_terms = {t for z in cfg.targets if z["Label"] in active
                        for t in (z.get("Query") or "").replace("、",",").split(",")
                        if t.strip() and normalize(t) not in engine.known}
+        candidates = {z.get("RSS") for z in cfg.raw["targets"] if z.get("RSS") and
+                      k in engine.names.entities(normalize(z["Label"]+" "+(z.get("Query") or "")))}
+        if r.get("Evidence"):
+            candidates.add(r["Evidence"])
         yield dict(entity=k,name=r["Name"],watch=r["Watch"],approved_feeds=urls,
+                   cases=[p["name"] for p in engine.projects.values() if k in p["entities"]],
+                   origins=sorted(z for z in candidates if z.startswith("https://")),
                    co_mentions=peers.most_common(8),tags=tags.most_common(12),
                    query_terms=sorted(query_terms),registered_terms=terms(r),
                    active_queries=active,search_review=[z["query"] for z in proposals if z["entity"]==k],
@@ -215,7 +238,8 @@ def run(root, reader, owner, db, stats, now):
     stats.update(version=cfg.version, cached=stale, fetched=stamp)
     if stale:
         raise RuntimeError("Settings unavailable")
-    projects = project_index(bind(reader.rows("projects"),cfg))
+    originals = list(reader.rows("projects"))
+    projects = project_index(bind(originals,cfg))
     engine = Monitor(cfg, projects)
     invalidate(db, cfg, projects)
     day = now.date().isoformat()
@@ -253,8 +277,25 @@ def run(root, reader, owner, db, stats, now):
         stats["errors"].append(["events",type(exc).__name__])
         confirmed = None
     metrics(db, stats, now)
+    from src.intelligence_watch_cases import assess
+    assess(db,stats,now,originals)
+    stats["alerts"] = [a for a in stats["alerts"] if a not in ("review_age","backlog_growth")]
+    def backlog(s):
+        return sum(s.get("states",{}).get(k,0) for k in ("人間確認","企業確認待ち","処理失敗","再試行"))
+    history = [json.loads(x[0]) for x in db.execute(
+        "SELECT report FROM runs WHERE ok=1 AND json_extract(report,'$.day')<? ORDER BY started DESC",
+        (stats["day"],))]
+    daily = {}
+    for day_stats in history:
+        if "states" in day_stats:
+            daily.setdefault(day_stats["day"],backlog(day_stats))
+    if len(daily)>=2 and backlog(stats)>list(daily.values())[0]>list(daily.values())[1]:
+        stats["alerts"].append("backlog_growth")
+    if backlog(stats) and stats["waiting_days"]>=7:
+        stats["alerts"].append("review_age")
     from src.intelligence_watch_reports import publish
-    stats["reports"] = publish(root, db, stats, now, cfg, confirmed)
+    stats["reports"] = publish(root, db, stats, now, cfg, confirmed, projects)
+    stats["report_time"] = datetime.now(JST).isoformat()
     save(db, "last_reports", stats["reports"])
 
 
@@ -327,7 +368,8 @@ def main():
         except Exception as exc:
             stats["errors"].append(["cycle",type(exc).__name__])
         stats.pop("health",None)
-        stats.update(notion=client.calls,seconds=round(time.time()-started,2),ok=not stats["errors"])
+        stats.update(notion=client.calls,seconds=round(time.time()-started,2),ok=not stats["errors"],
+                     finished=datetime.now(JST).isoformat(),db_bytes=(root/"watch.db").stat().st_size)
         if stats["ok"]:
             save(db,"last_ok",datetime.now(JST).isoformat())
         stats["last_success"]=get(db,"last_ok")

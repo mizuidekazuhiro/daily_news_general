@@ -4,7 +4,7 @@ This is a private intake queue, with no deployment, schedule or schema change on
 
 ## Read path
 
-Run python -m src.intelligence_watch_run only on the designated host, using the existing writer.json, OS lock and a read-only NOTION_TOKEN. Install feedparser for optional public feeds. The companion expects watch-sources.json under LOCALAPPDATA/CompanyIntelligence, with entities, targets, rules, policy, projects, general and nikkei keys. Each maps to database and source UUIDs. View IDs are invalid. Approved HTTPS feed_hosts belong to the host configuration. Only Enabled RSS targets with Watch Feed and positive Watch Hours opt in. Fetching a link in a feed is never automatic.
+The scheduled entry point is scripts/run_watch_local.ps1 on the designated host. It launches src.intelligence_watch_local with its own OS lock and read-only client. Under LOCALAPPDATA/CompanyIntelligence/watch, watch-owner.json holds the approved HTTPS URLs and watch-sources.json maps entities, targets, rules, policy, projects, events, general and nikkei to database and source UUIDs. View IDs are invalid. Install feedparser for public feeds. Monitoring-only feeds require Kind=rss, Watch Feed=true, Enabled=false and positive Watch Hours. A simultaneous legacy opt-in fails configuration validation. Links in feeds are never fetched automatically.
 
 The first run scans all articles. Subsequent scans overlap the last successful cursor. Monitor watch-run.json and status_log. Cached settings are diagnostic only. A failed scan must not be used for promotion. Archive watch.db with SQLite backup under the same lock. Its inputs can contain licensed material. Never publish it.
 

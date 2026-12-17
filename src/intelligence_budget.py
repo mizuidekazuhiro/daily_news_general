@@ -6,9 +6,12 @@ import os
 from pathlib import Path
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 
 MODEL = "gpt-5.4-mini"
 LIMIT = 5_000_000_000
+PHASE_LIMIT = 1_000_000_000
+TRIAL = "phase6-daily"
 
 
 def charge(usage):
@@ -48,6 +51,21 @@ class Budget:
                 return json.loads(old[1])
             if db.execute("SELECT coalesce(sum(liability),0) FROM calls").fetchone()[0]+maximum > LIMIT:
                 raise RuntimeError("Campaign limit")
+            if category.startswith("phase6-"):
+                now = datetime.now(timezone(timedelta(hours=9)))
+                total, uncertain = db.execute("""SELECT coalesce(sum(liability),0),
+                   count(*) FILTER(WHERE status!='ok' OR usage='null') FROM calls
+                   WHERE category LIKE 'phase6-%'""").fetchone()
+                if uncertain or total+maximum > PHASE_LIMIT:
+                    raise RuntimeError("Validation paused")
+                if category == TRIAL:
+                    start,end = db.execute("SELECT start,end FROM trial WHERE id=1").fetchone()
+                    midnight = now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+                    if not start <= now.timestamp() < end or end-start>14*86400:
+                        raise RuntimeError("Trial closed")
+                    if db.execute("SELECT count(*) FROM calls WHERE category=? AND started>=?",
+                                  (category,midnight)).fetchone()[0]>=10:
+                        raise RuntimeError("Daily limit")
             db.execute("INSERT INTO calls VALUES(?,?,?,?,NULL,'reserved',?,NULL,NULL)",
                        (key, category, maximum, maximum, time.time()))
             db.commit()
@@ -86,7 +104,10 @@ def call(category, prompt, schema, output_limit=480, *, cap=LIMIT):
         raise ValueError("Oversize prompt")
     key = hashlib.sha256(encoded).hexdigest()
     # One input token per UTF-8 byte plus framing allowance. No tools or files.
-    budget = Budget(ledger_path())
+    path = ledger_path()
+    if category.startswith("phase6-") and not path.is_file():
+        raise RuntimeError("Missing grant")
+    budget = Budget(path)
     maximum = (len(encoded)+4096)*750+output_limit*4500
     if maximum > cap:
         raise ValueError("Per-attempt limit")
