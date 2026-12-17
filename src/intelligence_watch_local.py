@@ -334,9 +334,8 @@ def run(root, reader, owner, db, stats, now):
             platform.install(db)
             with transaction(db):
                 platform.prepare(db,now)
-            ordered,lanes=platform.batch(db,now,platform.remaining(db,now,body_limit))
-            stats["body"]=drain(db,reader.request,min(120,body_limit),ordered=ordered)
-            stats["body"]["lanes"]=lanes
+            from src.intelligence_watch_allowance import capture
+            stats["body"]=capture(db,reader.request,now,min(body_limit,96),"09:00")
         else:
             stats["body"] = drain(db,reader.request,min(120,body_limit))
         from src.intelligence_watch_body import refresh_boundaries
@@ -400,6 +399,10 @@ def run(root, reader, owner, db, stats, now):
             update(db,reader.request,owner,now,stats,{
                 "entity":{r["id"]:r for r in cfg.raw["entities"]},
                 "project":{r["id"]:r for r in originals}})
+            from src.intelligence_watch_inquiry import report
+            content=report(db)
+            if content:
+                atomic(root/"research.html",content)
         stats["body"].update(dict(db.execute("SELECT quality,count(*) FROM body_store GROUP BY quality")))
         stats["body"]["searched"] = db.execute("""SELECT count(*) FROM archive a JOIN body_store b USING(uid)
             WHERE a.dirty=0 AND b.clean<>'' AND b.edited IS json_extract(a.doc,'$.edited')""").fetchone()[0]
@@ -488,15 +491,23 @@ def main():
         db = connect(q)
         import sys
         if sys.argv[1:]==["--backfill"]:
-            from src.intelligence_watch_platform import backfill
+            from src.intelligence_watch_allowance import capture,window,summary
             if not owner.get("backfill_enabled") or not owner.get("platform") or not 12<=now.hour<20:
                 raise RuntimeError("Backfill disabled or outside window")
-            result=backfill(db,client,now)
+            trial=owner["trial"]
+            result=capture(db,client,now,120,window(now,trial),trial)
+            atomic(root/"trial-summary.json",encode(summary(db,now,trial)))
             atomic(root/"backfill.json",encode(result))
             return 2 if result["failed"] else 0
         try:
             seed(db,root/"articles.jsonl",owner["digest"],owner["since"])
             run(root,Reader(client,catalog),owner,db,stats,now)
+            if owner.get("trial"):
+                from src.intelligence_watch_allowance import summary
+                try:
+                    atomic(root/"trial-summary.json",encode(summary(db,now,owner["trial"])))
+                except Exception:
+                    stats["alerts"].append("trial_summary")
         except Exception as exc:
             stats["errors"].append(["cycle",type(exc).__name__])
         stats.pop("health",None)
@@ -512,7 +523,7 @@ def main():
             if "selection" in public:
                 public["selection"]={k:v for k,v in public["selection"].items() if k!="notes"}
             if "platform" in public:
-                public["platform"]={k:v for k,v in public["platform"].items() if k!="brief"}
+                public["platform"]={k:v for k,v in public["platform"].items() if k not in ("brief","references")}
             f.write(encode(public)+"\n")
         return 0 if stats["ok"] else 2
 

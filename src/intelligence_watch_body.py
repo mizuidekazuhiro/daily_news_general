@@ -229,7 +229,7 @@ def schedule(db,a,priority):
         (a['id'],priority,time.time()))
 
 
-def drain(db,request,limit,seconds=150,ordered=None):
+def drain(db,request,limit,seconds=150,ordered=None,reserve=None):
     from src.intelligence_watch_store import transaction
     start = time.monotonic()
     failures = done = 0
@@ -241,6 +241,8 @@ def drain(db,request,limit,seconds=150,ordered=None):
     for uid,doc,tries,*lane in rows[:limit]:
         if time.monotonic()-start>seconds or failures>=2:
             break
+        if reserve and not reserve(uid,lane[0]):
+            continue
         a = json.loads(doc)
         try:
             linked = []
@@ -252,6 +254,10 @@ def drain(db,request,limit,seconds=150,ordered=None):
                     meta={**json.loads(proof[0]),**a}
             with transaction(db):
                 store(db,a,raw,meta,partial,linked=linked)
+                if reserve:
+                    db.execute("""UPDATE allowance SET (quality,usable)=
+                        (SELECT quality,clean<>'' FROM body_store WHERE uid=?)
+                        WHERE uid=? AND quality IS NULL AND run=(SELECT max(run) FROM fills)""",(uid,uid))
                 if lane:
                     db.execute("INSERT INTO platform_batch VALUES(?,?,?,?,?)",(stamp,uid,lane[0],tries,"read"))
             done += 1
@@ -259,6 +265,9 @@ def drain(db,request,limit,seconds=150,ordered=None):
             db.execute("UPDATE body_queue SET attempts=attempts+1,due=?,error=? WHERE uid=?",
                        (time.time()+3600*2**tries,type(exc).__name__,uid))
             failures += 1
+            if reserve:
+                db.execute("UPDATE allowance SET quality=? WHERE uid=? AND run=(SELECT max(run) FROM fills)",
+                           ("failed:"+type(exc).__name__,uid))
             if lane:
                 db.execute("INSERT INTO platform_batch VALUES(?,?,?,?,?)",(stamp,uid,lane[0],tries,type(exc).__name__))
     backlog,oldest = db.execute("SELECT count(*),min(entered) FROM body_queue").fetchone()

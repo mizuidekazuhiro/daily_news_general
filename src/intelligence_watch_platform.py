@@ -8,6 +8,7 @@ from src.intelligence_watch_settings import encode
 
 
 def install(db):
+    from src.intelligence_watch_allowance import install as budget
     db.execute("PRAGMA foreign_keys=ON")
     db.executescript("""
     CREATE TABLE IF NOT EXISTS body_proof(uid TEXT PRIMARY KEY,edited TEXT,meta TEXT);
@@ -22,6 +23,7 @@ def install(db):
       uid TEXT PRIMARY KEY,edited TEXT,checked REAL);
     CREATE TABLE IF NOT EXISTS platform_control(name TEXT PRIMARY KEY,value TEXT);
     """)
+    budget(db)
 
 
 def decision(value):
@@ -60,16 +62,28 @@ def batch(db,now,limit):
     rows=db.execute("""SELECT q.uid,q.attempts,CASE
       WHEN q.attempts>0 THEN 'E' WHEN q.priority=4 THEN 'F'
       WHEN r.uid IS NOT NULL OR instr(s.info,'"R08"') THEN 'C'
+      WHEN p.rank>0 THEN 'B'
+      WHEN instr(s.info,'"R01"') THEN 'B'
       WHEN q.priority<2 OR s.day>=? THEN 'A'
-      WHEN s.urgent OR instr(s.info,'"R01"') THEN 'B'
-      WHEN g.uid IS NOT NULL THEN 'G' ELSE 'D' END lane
+      WHEN s.urgent THEN 'B'
+      WHEN g.uid IS NOT NULL THEN 'G' ELSE 'D' END lane,
+      CASE WHEN instr(s.info,'"R01"') THEN 'priority'
+           WHEN p.rank>0 THEN 'question' ELSE 'standard' END queue_kind
       FROM body_queue q JOIN archive a USING(uid) LEFT JOIN selection s USING(uid)
-      LEFT JOIN selection_refs r USING(uid) LEFT JOIN (SELECT DISTINCT uid FROM selection_sample) g USING(uid)
+      LEFT JOIN rq_priority p USING(uid) LEFT JOIN selection_refs r USING(uid) LEFT JOIN (SELECT DISTINCT uid FROM selection_sample) g USING(uid)
       WHERE q.attempts<3 AND q.due<=? AND a.origin IN ('general','nikkei')
-      ORDER BY r.uid IS NULL, q.entered, s.selected DESC, s.score DESC,a.received DESC,q.uid""",
-      ((now.date()-timedelta(days=1)).isoformat(),now.timestamp()))
-    for uid,attempt,lane in rows:
-        lanes[lane].append((uid,attempt))
+      AND NOT EXISTS (SELECT 1 FROM allowance x WHERE x.day=? AND x.uid=q.uid)
+      ORDER BY r.uid IS NULL,CASE WHEN instr(s.info,'"R01"') THEN 0 ELSE coalesce(p.rank,0) END DESC,instr(s.info,'"R01"')>0 DESC,CASE WHEN instr(s.info,'"R01"') THEN
+        row_number() OVER(PARTITION BY instr(s.info,'"R01"')>0,json_extract(s.info,'$.entities[0]') ORDER BY json_array_length(s.info,'$.entities'),q.entered,s.score DESC,q.uid)
+        ELSE 0 END,q.entered,s.selected DESC,s.score DESC,a.received DESC,q.uid""",
+      ((now.date()-timedelta(days=1)).isoformat(),now.timestamp(),now.date().isoformat()))
+    focus={k:deque() for k in ("priority","question","standard")}
+    for uid,attempt,lane,kind in rows:
+        (focus[kind] if lane=="B" else lanes[lane]).append((uid,attempt))
+    while any(focus.values()):
+        for q in focus.values():
+            if q:
+                lanes["B"].append(q.popleft())
     sizes={k:len(v) for k,v in lanes.items()}
     order="ACDBAEGFABAC"
     offset=int(now.timestamp()//86400)%len(order)

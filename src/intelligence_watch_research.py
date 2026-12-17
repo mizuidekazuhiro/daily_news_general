@@ -1,8 +1,7 @@
 """Local evidence ledger. A mention is not ownership, and an observation is not a decision."""
 import json
 import re
-import unicodedata
-from datetime import timedelta
+from src.intelligence_watch_inquiry import scan, summarize
 
 from src.intelligence_watch_settings import key_for, encode
 from src.intelligence_watch_store import transaction
@@ -101,54 +100,18 @@ def definitions(request,block):
                     raise ValueError("feedback")
                 feedback[b["id"]]=fields[1:]
                 continue
-            if not 2<=len(fields)<=5 or not fields[0] or len(line)>600 or len(questions)>=100:
-                raise ValueError("topic")
-            if any(not v.strip() for v in re.split("[+/]",fields[1])):
-                raise ValueError("empty query")
+            if not fields[0]:
+                continue
+            if len(fields)>5 or len(fields)>1 and any(not v.strip() for v in re.split("[+/]",fields[1])):
+                fields=[fields[0],"","", "", "検索式を確認"]
             questions[b["id"]]=fields+[""]*(5-len(fields))
         if not page['has_more']:
             return questions,feedback
         token=page['next_cursor']
-        if not token or token in seen or len(seen)>10:
+        if not token or token in seen:
             raise ValueError("cursor")
         seen.add(token)
         cursor="?start_cursor="+token
-
-
-def normal(s):
-    return unicodedata.normalize("NFKC",s).casefold()
-
-
-def pattern(values):
-    def word(v):
-        v=normal(v.strip())
-        return (r"(?<![a-z0-9])" if v[:1].isascii() else "")+re.escape(v)+(r"(?![a-z0-9])" if v[-1:].isascii() else "")
-    return re.compile("|".join(word(v) for v in values.split("/") if v.strip()) or r"(?!)")
-
-
-def research(db,questions,today):
-    queries={k:([pattern(g) for g in v[1].split("+")],pattern(v[2]),pattern(v[3])) for k,v in questions.items()}
-    hits={k:{} for k in queries}
-    seeds={k:[normal(a.strip()) for a in v[1].split("+")[0].split("/")] for k,v in questions.items()}
-    rows=db.execute("""SELECT s.uid,s.day,s.grouping,json_extract(a.doc,'$.title'),b.clean
-        FROM selection s JOIN archive a USING(uid) LEFT JOIN body_store b ON b.uid=a.uid
-        AND b.edited IS json_extract(a.doc,'$.edited')
-        WHERE a.dirty=0 AND s.day BETWEEN ? AND ? AND NOT EXISTS
-        (SELECT 1 FROM selection_queue q WHERE q.uid=a.uid) ORDER BY s.day DESC,s.uid""",
-        ((today-timedelta(days=364)).isoformat(),today.isoformat()))
-    for uid,day,group,title,body in rows:
-        text=normal(title+"\n"+(body or ""))
-        for k,(groups,yes,no) in queries.items():
-            if not any(a in text for a in seeds[k]) or not all(g.search(text) for g in groups):
-                continue
-            # Never combine a mention in a heading with an unrelated sign at the end.
-            evidence=[]
-            for n,line in enumerate(text.splitlines()):
-                if all(g.search(line) for g in groups):
-                    evidence.append([n,bool(yes.search(line)),bool(no.search(line)),key_for(line)])
-            if evidence:
-                hits[k][uid]=[day,group,evidence]
-    return hits
 
 
 def conclusion(rows):
@@ -177,9 +140,10 @@ def update(db,request,owner,now,stats,master=None):
         stats["alerts"].append("research_settings")
         p["brief"]="調査設定を読めません。前回履歴を保持し、今回の更新は保留。"
         return
-    hits=research(db,questions,now.date())
+    plans,hits,mode,count=scan(db,questions,now,master)
     brief=[]
     links=[]
+    sources=[]
     with transaction(db):
         for k,(uid,label) in feedback.items():
             ref=db.execute("SELECT uid FROM archive WHERE replace(uid,'-','')=?",(uid.replace('-','').lower(),)).fetchone()
@@ -193,14 +157,19 @@ def update(db,request,owner,now,stats,master=None):
                     db.execute("INSERT OR REPLACE INTO platform_control VALUES(?,?)",("review:"+ref[0],label))
         for k,fields in questions.items():
             old=db.execute("SELECT definition,result FROM inquiry WHERE id=? ORDER BY recorded DESC LIMIT 1",(k,)).fetchone()
-            rows=hits[k]
-            new=len(set(rows)-set(json.loads(old[1]))) if old else None
+            rows,line,change=summarize(hits[k],json.loads(old[1]) if old else {},fields,plans[k])
             if not old or old[0]!=encode(fields) or old[1]!=encode(rows):
                 db.execute("INSERT INTO inquiry VALUES(?,?,?,?)",(k,stamp,encode(fields),encode(rows)))
-            change=f" 差分+{new}" if new else ""
-            brief.append(f"{fields[0][:42]}　{len(rows)}件{change}　{conclusion(rows)}")
-            if rows and len(brief)<=10:
-                links.append((len(brief),next(iter(rows))))
+            number=len(brief)+1
+            brief.append((not change,f"{number}. {line}"))
+            linked=False
+            for uid,hit in hits[k].items():
+                if hit.get("url"):
+                    sources.append((number,hit["locator"],hit["url"]))
+                elif not linked:
+                    links.append((number,uid))
+                    linked=True
         db.execute("INSERT OR REPLACE INTO platform_control VALUES('active',?)",(encode(list(questions)),))
-    p.update(brief="直近365日の同一行一致。方向は語句による仮判定。件数は確度を示しません。\n"+"\n".join(brief[:10]),
-             topics=len(questions),feedback=len(feedback),links=links)
+    brief.sort(key=lambda x:x[0])
+    p.update(brief="全期間・資料候補。件数は確度や進捗を表しません。\n"+"\n".join(x[1] for x in brief),
+             topics=len(questions),feedback=len(feedback),links=links,references=sources,scan=mode,scanned=count)

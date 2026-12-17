@@ -301,7 +301,20 @@ def selection_report(stats,records,today):
         if p["history"]:
             parts.insert(1,text(f'過去 {p["history"]}件を再評価中。期間集計は処理済み分のみの暫定値です。\n'))
         heading("09　継続調査 ｜ 根拠候補")
-        parts.append(text(p.get("brief","集計未完了")[:1750]))
+        value=p.get("brief","集計未完了")
+        chunks=[value[i:i+900] for i in range(0,len(value),900)]
+        if len(parts)+len(chunks)>98:
+            chunks=[f"調査 {p.get('topics',0)} 件。掲載枠を超えたため監視PCの research.html で全件を参照。"]
+        parts.extend(text(chunk) for chunk in chunks)
+        grouped={}
+        for number,label,url in p.get("references",[]):
+            if re.fullmatch(r"https://[A-Za-z0-9.-]+/[^\s]{1,1700}",url):
+                grouped.setdefault((label,url),[]).append(str(number))
+        for (label,url),numbers in grouped.items():
+            if len(parts)<100:
+                ref=text("\n問"+",".join(numbers)+"　"+label)
+                ref["text"]["link"]={"url":url}
+                parts.append(ref)
         for number,uid in p.get("links",[]):
             if len(parts)<100 and re.fullmatch("[a-f0-9-]{32,36}",uid):
                 parts.append(text(f"　問{number}の最新資料",uid))
