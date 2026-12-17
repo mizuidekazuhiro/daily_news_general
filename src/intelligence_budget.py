@@ -12,6 +12,24 @@ MODEL = "gpt-5.4-mini"
 LIMIT = 5_000_000_000
 PHASE_LIMIT = 1_000_000_000
 TRIAL = "phase6-daily"
+FOLLOW_ON = "phase6-follow-on"
+
+
+def follow_on_guard(db, now, maximum):
+    start, end, ceiling = db.execute("SELECT start,end,ceiling FROM follow_on WHERE id=1").fetchone()
+    trial_end = db.execute("SELECT end FROM trial WHERE id=1").fetchone()[0]
+    if not trial_end <= start <= now.timestamp() < end or end-start > 14*86400:
+        raise RuntimeError("Closed")
+    if db.execute("SELECT count(*) FROM trial_results").fetchone()[0] != 20:
+        raise RuntimeError("Initial trial incomplete")
+    midnight = now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+    if db.execute("SELECT count(*) FROM calls WHERE category IN (?,?) AND started>=?",
+                  (TRIAL, FOLLOW_ON, midnight)).fetchone()[0] >= 10:
+        raise RuntimeError("Daily limit")
+    spent = db.execute("SELECT coalesce(sum(liability),0) FROM calls WHERE category=?",
+                       (FOLLOW_ON,)).fetchone()[0]
+    if spent+maximum > min(ceiling, 290_000_000):
+        raise RuntimeError("Review cap")
 
 
 def charge(usage):
@@ -58,6 +76,8 @@ class Budget:
                    WHERE category LIKE 'phase6-%'""").fetchone()
                 if uncertain or total+maximum > PHASE_LIMIT:
                     raise RuntimeError("Validation paused")
+                if category == FOLLOW_ON:
+                    follow_on_guard(db, now, maximum)
                 if category == TRIAL:
                     start,end = db.execute("SELECT start,end FROM trial WHERE id=1").fetchone()
                     midnight = now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
