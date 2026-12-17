@@ -308,4 +308,3 @@ def report(db):
             parts.append(f'<p>{escape(x["day"] or "日付不明")}　{link}　{escape(status)} <small>{escape(x["method"])}</small></p>')
         parts.append("</details>")
     return "".join(parts)+"</html>"
-

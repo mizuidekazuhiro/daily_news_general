@@ -80,4 +80,3 @@ def test_caps_and_recovery(db):
     assert all(available(db,t,k)==0 for k in SLOTS)
     assert available(db,t+timedelta(days=1),"09:00")==96
     assert summary(db,t,trial)['days'][0]['quality']['interrupted']==1
-

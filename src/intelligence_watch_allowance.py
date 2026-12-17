@@ -126,4 +126,3 @@ def summary(db,now,trial):
     return dict(start=trial['start'],end=end.isoformat(),days=days,usd=0,net=trial['missing']-last,
                 verdict="試験中" if now<end else "実行不足" if not any(d['attempts'] for d in days)
                 else "未取得減少" if last<trial["missing"] else "未取得横ばい・増加")
-
