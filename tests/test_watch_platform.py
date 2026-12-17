@@ -85,6 +85,15 @@ def test_current_vs_historical(db):
     add(db,"today")
     with pytest.raises(ValueError):
         render(dict(stats,platform=status(db,DAY)),[],now.date())
+    # An undated historical import must not block an otherwise fresh report.
+    db.execute("UPDATE archive SET doc=json_set(doc,'$.published',''),received='2001-01-01'")
+    assert status(db,DAY)['current']==0
+    db.execute("UPDATE archive SET received=? WHERE uid='today'",(DAY,))
+    assert status(db,DAY)['current']==1
+    from src.intelligence_watch_platform import remaining
+    db.execute("INSERT INTO platform_batch VALUES(?,?,?,?,?)",(now.timestamp(),'today','A',0,'read'))
+    assert remaining(db,now,1)==0
+    assert remaining(db,now+timedelta(days=1),1)==1
 
 
 def test_questions_correction_and_negative_signal(db):

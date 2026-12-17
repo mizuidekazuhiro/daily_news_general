@@ -334,7 +334,7 @@ def run(root, reader, owner, db, stats, now):
             platform.install(db)
             with transaction(db):
                 platform.prepare(db,now)
-            ordered,lanes=platform.batch(db,now,min(120,body_limit))
+            ordered,lanes=platform.batch(db,now,platform.remaining(db,now,body_limit))
             stats["body"]=drain(db,reader.request,min(120,body_limit),ordered=ordered)
             stats["body"]["lanes"]=lanes
         else:

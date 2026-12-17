@@ -93,11 +93,19 @@ def schedule_day(db,today,version):
 
 def status(db,today):
     pending,current=db.execute("""SELECT count(*),coalesce(sum(
-       substr(json_extract(a.doc,'$.published'),1,10)=? OR not coalesce(length(json_extract(a.doc,'$.published')),0)),0)
+       coalesce(nullif(substr(json_extract(a.doc,'$.published'),1,10),''),
+                date(a.received,'+9 hours'),?)>=?),0)
        FROM archive a LEFT JOIN selection_queue q USING(uid)
-       WHERE a.dirty>0 OR q.uid IS NOT NULL""",(today,)).fetchone()
+       WHERE a.dirty>0 OR q.uid IS NOT NULL""",(today,today)).fetchone()
     return dict(current=current,history=pending-current,
                 intake=db.execute("SELECT count(*) FROM platform_intake").fetchone()[0])
+
+
+def remaining(db,now,limit):
+    # A restart must not reopen the entire morning request allowance.
+    start=now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+    count=db.execute("SELECT count(*) FROM platform_batch WHERE started>=?",(start,)).fetchone()[0]
+    return max(0,min(120,limit)-count)
 
 
 def backfill(db,request,now,limit=120):
