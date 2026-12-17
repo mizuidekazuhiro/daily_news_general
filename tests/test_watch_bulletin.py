@@ -40,6 +40,14 @@ def test_scoped_sync(tmp_path):
     assert len(calls)==1
 
 
+def test_notion_roundtrip():
+    merged = text("one two")
+    merged["annotations"].update(italic=False, color="default")
+    assert digest([text("one "),text("two")]) == digest([merged])
+    assert digest([text("one "),text("two",bold=True)]) != digest([merged])
+    assert digest([text("one "),text("two",str(uuid4()))]) != digest([merged])
+
+
 def test_windows_and_projects():
     r = dict(uid=str(uuid4()),doc=json.dumps(dict(published="2026-12-17",title="<b>EXAMPLE</b>")),
              result=json.dumps(dict(decision="signal",early=True)),task="check",

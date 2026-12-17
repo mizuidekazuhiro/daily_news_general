@@ -26,8 +26,14 @@ def text(value, uid=None, bold=False):
 def digest(parts):
     if any(x["type"] != "text" for x in parts):
         raise ValueError("Unexpected block content")
-    values = [(x["text"]["content"], x["text"].get("link") or None,
-               x.get("annotations", {}).get("bold", False)) for x in parts]
+    # Notion can coalesce or split adjacent runs with equal formatting.
+    values = []
+    for part in parts:
+        styles = {k:v for k,v in part.get("annotations",{}).items() if v and v != "default"}
+        key = (part["text"].get("link") or None, styles)
+        if not values or values[-1][1] != key:
+            values.append(["", key])
+        values[-1][0] += part["text"]["content"]
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
