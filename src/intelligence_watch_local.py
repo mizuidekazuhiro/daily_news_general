@@ -284,6 +284,10 @@ def run(root, reader, owner, db, stats, now):
                     doc = article(row,source)
                     if body_limit:
                         doc.update({k:row.get(k) for k in ("Full Text Status","Text Length","BodyHash","Edition","Source")})
+                        try:
+                            doc["host"] = urlsplit(row.get("URL") or row.get("Url") or "").hostname
+                        except ValueError:
+                            doc["host"] = None
                     yield doc
             pull(db,source,docs(),started,stats)
         except Exception as error:
@@ -316,6 +320,14 @@ def run(root, reader, owner, db, stats, now):
                 if first["links"] or first["notify"] or "T1" in first["paths"]:
                     schedule(db,doc,0)
         stats["body"] = drain(db,reader.request,min(120,body_limit))
+        from src.intelligence_watch_body import refresh_boundaries
+        with transaction(db):
+            stats["body"]["rechecked"] = refresh_boundaries(db)
+        stats["body"]["boundary_pending"] = db.execute("SELECT count(*) FROM boundary_queue").fetchone()[0]
+        stats["body"]["quarantined"] = db.execute(
+            "SELECT count(*) FROM body_guard WHERE reasons!='{}'").fetchone()[0]
+        if stats["body"]["boundary_pending"]:
+            stats["alerts"].append("boundary_queue")
         if stats["body"]["failed"] or stats["body"]["oldest_days"]>=3:
             stats["alerts"].append("body_queue")
     evaluate(db, engine, day, stats, owner["chunks"])

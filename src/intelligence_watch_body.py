@@ -5,6 +5,7 @@ import re
 import time
 
 from src.intelligence_identity import normalize
+from src.intelligence_watch_bounds import VERSION, edges, partition
 
 DIGEST = lambda s: sha256(s.encode("utf8")).hexdigest()
 NOISE = re.compile(
@@ -48,7 +49,7 @@ def children(request, uid, depth=0, budget=None):
         seen.add(cursor)
 
 
-def document(rows, source):
+def document(rows, source, linked=None):
     def plain(spans):
         return "".join(s["plain_text"] for s in spans).strip()
     def walk(nodes):
@@ -65,7 +66,14 @@ def document(rows, source):
             elif k == "unsupported":
                 yield "skip",""
             else:
-                yield k,plain(v.get("rich_text",[]))
+                spans = v.get("rich_text",[])
+                text = plain(spans)
+                size = sum(len(s["plain_text"].strip()) for s in spans
+                           if s.get("href") or (s.get("text") or {}).get("link"))
+                if k in ("paragraph","bulleted_list_item","numbered_list_item","heading_2","heading_3") and (
+                        text and size >= .75*len(text) and len(text)<=260):
+                    k = "link_card"
+                yield k,text
             yield from walk(b.get("nested",[]))
     pairs = list(walk(rows))
     starts = [i for i,(k,v) in enumerate(pairs) if k.startswith("heading") and v in ("本文","記事本文","Full Text")]
@@ -77,23 +85,24 @@ def document(rows, source):
         return "",True
     lines = []
     partial = False
+    offset = 0
     for k,v in pairs:
         if STOP.search(v) and (k.startswith("heading") or k=="paragraph" and len(v)<80):
             break
         partial |= k in ("attachment","skip")
         if v:
+            if linked is not None and k=="link_card":
+                linked.extend(range(offset,offset+len(v.splitlines())))
             lines.append(v)
+            offset += len(v.splitlines())
     return "\n".join(lines),partial
 
 
-def quality(raw, meta, incomplete=False):
-    lines = [s.strip() for s in raw.splitlines() if s.strip()]
-    # A syndicated template appends five unpunctuated headlines and an address.
-    # Only remove the complete signature, never cut a free-form article by length.
-    if (len(lines)>=8 and lines[0].startswith("We strive to let you one step")
-            and lines[-1].endswith("82445 R.O.C.") and "reported by" in lines[1]
-            and all(len(s)<180 and not s.endswith((".", "。")) for s in lines[-6:-1])):
-        lines=lines[2:-6]
+def quality(raw, meta, incomplete=False, *, held=None):
+    if held is None:
+        held = partition(raw)
+    incomplete |= any(v in ("uncertain_tail","headline_cluster","related","repeated_edge","missing_body") for v in held.values())
+    lines = [s.strip() for i,s in enumerate(raw.splitlines()) if s.strip() and i not in held]
     cleaned = "\n".join(s for s in lines if not NOISE.search(s))
     status = meta.get("Full Text Status")
     claim = meta.get("BodyHash")
@@ -103,15 +112,15 @@ def quality(raw, meta, incomplete=False):
         kind = "PAYWALL"
     elif not raw.strip():
         kind = "UNKNOWN" if incomplete else "EMPTY"
-    elif not cleaned or status=="rejected_navigation_text" or (
-            len(cleaned)<850 and re.search(r"82445 R.O.C.|TradingView, Inc.|consent of the publisher|Daha fazla bilgi|Share Price,|Design Registration|Global Marketplace\nAccess",cleaned,re.I)):
+    elif not cleaned or "missing_body" in held.values() or status=="rejected_navigation_text" or (
+            len(cleaned)<850 and re.search(r"TradingView, Inc.|consent of the publisher|Daha fazla bilgi|Share Price,|Design Registration|Global Marketplace\nAccess",cleaned,re.I)):
         kind,cleaned = "BOILERPLATE",""
     elif incomplete or re.search(r"…(?:\s|$)|\.{3}$|\[continued\]|続きを読む",cleaned) or (
             not exact and (claim or meta.get("Text Length"))):
         kind = "PARTIAL_TEXT"
-    elif (exact and len(cleaned)>(180 if status=="saved" else 900)
+    elif (exact and not held and len(cleaned)>(180 if status=="saved" else 900)
           and len(re.findall(r"[。.!?」”]",cleaned))>=3 and len(cleaned)>len(raw)*.65
-          and not re.search(r"subscribe|footer|advertisement|copyright|browser|cookies|privacy policy|share price|log in|sign up|転載|ログイン|無料会員|記事一覧|your email|related articles|82445 R\.O\.C\.|directly to WhatsApp|straight in your inbox|investment adviser|financial instruments|for correction\.",cleaned,re.I)
+          and not re.search(r"subscribe|footer|advertisement|copyright|browser|cookies|privacy policy|share price|log in|sign up|転載|ログイン|無料会員|記事一覧|your email|related articles|directly to WhatsApp|straight in your inbox|investment adviser|financial instruments|for correction\.",cleaned,re.I)
           and not re.search(r"log in to|access denied|enable cookies|captcha|temporarily unavailable",cleaned,re.I)
           and re.search(r'[。.!?」”）)]\s*$',cleaned)):
         kind = "FULL_TEXT_VERIFIED"
@@ -129,7 +138,14 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS body_log(uid TEXT, hash TEXT, quality TEXT, checked REAL);
     CREATE VIRTUAL TABLE IF NOT EXISTS watch_search USING fts5(uid UNINDEXED, content, tokenize='trigram');
     CREATE TABLE IF NOT EXISTS search_row(uid TEXT PRIMARY KEY, num INTEGER UNIQUE);
+    CREATE TABLE IF NOT EXISTS body_guard(uid TEXT PRIMARY KEY, version INTEGER, metadata TEXT,
+        partial INTEGER, linked TEXT, reasons TEXT);
+    CREATE TABLE IF NOT EXISTS body_edge(uid TEXT, publisher TEXT, line TEXT, article TEXT,
+        PRIMARY KEY(uid,line));
+    CREATE INDEX IF NOT EXISTS by_edge ON body_edge(publisher,line,article);
+    CREATE TABLE IF NOT EXISTS boundary_queue(uid TEXT PRIMARY KEY);
     """)
+    db.execute("INSERT OR IGNORE INTO boundary_queue SELECT uid FROM body_guard WHERE version<>?",(VERSION,))
 
 
 def index(db,uid,plain):
@@ -148,22 +164,63 @@ def search(db,term):
                                     ('"'+key.replace('"','""')+'"',))]
 
 
-def store(db,a,raw,meta,partial=False,origin="blocks"):
+def store(db,a,raw,meta,partial=False,origin="blocks",linked=(),*,replay=False):
     uid = a["id"]
-    kind,clean = quality(raw,meta,partial)
+    publisher = meta.get("host") or meta.get("Source")
+    if not replay:
+        old = set(db.execute("SELECT publisher,line FROM body_edge WHERE uid=?",(uid,)).fetchall())
+        current = {(str(publisher),s) for s in edges(raw)} if publisher else set()
+        keys = current | {tuple(k) for k in old}
+        def common():
+            return {(p,k) for p,k in keys if db.execute(
+                "SELECT count(DISTINCT article) FROM body_edge WHERE publisher=? AND line=?",
+                (p,k)).fetchone()[0]>=3}
+        before = common()
+        db.execute("DELETE FROM body_edge WHERE uid=?",(uid,))
+        title = DIGEST(normalize(a["title"]))
+        db.executemany("INSERT INTO body_edge VALUES(?,?,?,?)",[(uid,p,k,title) for p,k in current])
+        for p,k in before ^ common():
+            db.execute("""INSERT OR IGNORE INTO boundary_queue SELECT uid FROM body_edge
+                          WHERE publisher=? AND line=?""",(p,k))
+    common_lines = [r[0] for r in db.execute("""SELECT e.line FROM body_edge e JOIN body_edge v
+        ON v.publisher=e.publisher AND v.line=e.line WHERE e.uid=?
+        GROUP BY e.line HAVING count(DISTINCT v.article)>=3""",(uid,))]
+    held = partition(raw,linked,common_lines)
+    proof = {k:meta.get(k) for k in ("BodyHash","Text Length","Full Text Status","host","Source")}
+    db.execute("INSERT OR REPLACE INTO body_guard VALUES(?,?,?,?,?,?)",
+               (uid,VERSION,json.dumps(proof),int(partial),json.dumps(linked),json.dumps(held)))
+    db.execute("DELETE FROM boundary_queue WHERE uid=?",(uid,))
+    kind,clean = quality(raw,meta,partial,held=held)
     if origin=="prior_excerpt" and kind.startswith("FULL_"):
         kind="PARTIAL_TEXT"
     prev = db.execute("SELECT hash,quality,edited FROM body_store WHERE uid=?",(uid,)).fetchone()
     stamp,h = time.time(),DIGEST(clean)
-    db.execute("INSERT OR REPLACE INTO body_store VALUES(?,?,?,?,?,?,?,?)",
-               (uid,a["edited"],kind,raw,clean,h,stamp,origin))
+    db.execute("""INSERT INTO body_store VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(uid) DO UPDATE SET edited=excluded.edited,quality=excluded.quality,
+        raw=excluded.raw,clean=excluded.clean,hash=excluded.hash,
+        fetched=CASE WHEN ? THEN fetched ELSE excluded.fetched END,origin=excluded.origin""",
+        (uid,a["edited"],kind,raw,clean,h,stamp,origin,int(replay)))
     db.execute("INSERT INTO body_log VALUES(?,?,?,?)",(uid,h,kind,stamp))
-    if not prev or tuple(prev)!=(h,kind,a["edited"]):
-        plain = normalize(a["title"]+" "+(clean or a["text"]))
+    if not replay or not prev or tuple(prev)!=(h,kind,a["edited"]):
+        plain = normalize(a["title"]+" "+clean)
         index(db,uid,plain)
         db.execute("UPDATE archive SET dirty=max(dirty,1),plain=? WHERE uid=?",(plain,uid))
-    if origin=="blocks":
+    if origin=="blocks" and not replay:
         db.execute("DELETE FROM body_queue WHERE uid=?",(uid,))
+
+
+def refresh_boundaries(db,limit=250):
+    """Recheck previously seen cards locally as new templates become recognizable."""
+    db.execute("""DELETE FROM boundary_queue WHERE uid NOT IN
+        (SELECT uid FROM archive a JOIN body_store b USING(uid)
+         WHERE b.edited IS json_extract(a.doc,'$.edited'))""")
+    rows = db.execute("""SELECT a.doc,b.raw,g.metadata,g.partial,b.origin,g.linked
+        FROM boundary_queue q JOIN body_guard g USING(uid) JOIN archive a USING(uid)
+        JOIN body_store b USING(uid) WHERE b.edited IS json_extract(a.doc,'$.edited')
+        ORDER BY q.rowid LIMIT ?""",(limit,)).fetchall()
+    for doc,raw,meta,partial,origin,linked in rows:
+        store(db,json.loads(doc),raw,json.loads(meta),bool(partial),origin,json.loads(linked),replay=True)
+    return len(rows)
 
 
 def schedule(db,a,priority):
@@ -184,9 +241,10 @@ def drain(db,request,limit,seconds=150):
             break
         a = json.loads(doc)
         try:
-            raw,partial = document(children(request,uid),a["source"])
+            linked = []
+            raw,partial = document(children(request,uid),a["source"],linked)
             with transaction(db):
-                store(db,a,raw,a,partial)
+                store(db,a,raw,a,partial,linked=linked)
             done += 1
         except Exception as exc:
             db.execute("UPDATE body_queue SET attempts=attempts+1,due=?,error=? WHERE uid=?",
@@ -202,4 +260,8 @@ def enriched(db,a):
     row = db.execute("SELECT clean,quality FROM body_store WHERE uid=? AND edited IS ?",(a["id"],a.get("edited"))).fetchone()
     if row:
         return dict(a,text=row[0],coverage=row[1])
+    if "\n" in a["text"]:
+        held = partition(a["text"])
+        if held:
+            return dict(a,text="\n".join(s for i,s in enumerate(a["text"].splitlines()) if i not in held))
     return a
