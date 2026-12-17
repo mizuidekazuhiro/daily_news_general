@@ -49,6 +49,7 @@ def test_registration_stop():
     a=news("Example to invest $1 billion in expanding plants")
     for people in ([],[entity(tier="")],[entity()]):
         assert build(people).select(a,DAY)["selected"]
+        assert build(people).select(news("Example to invest","$25 million"),DAY)["selected"]
     b=build([entity(tier="Stop"),entity("Peer","T2","B")])
     assert not b.select(a,DAY)["selected"]
     x=b.select(news("Example and Peer placed an order for new steel equipment"),DAY)

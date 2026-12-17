@@ -231,7 +231,7 @@ class Selector:
             if tags & self.sector and tags & self.change:paths.add("R05")
             if r["early"] and (context or active or evidence):paths.add("R09")
             if material and evidence or "sample" in r["reasons"]:paths.add("R10")
-            if not paths and has_amount and hits & {"capital","deal"}:paths.add("R10")
+            if has_amount and hits & {"capital","deal"}:paths.add("R10")
         candidates,events=[],[]
         if (active or paths or old) and (active or hits & {"capital","risk","contract","supply","price","deal","trade","early"}):
             candidates,events=self.passages(a,as_of)
