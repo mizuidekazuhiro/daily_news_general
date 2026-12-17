@@ -55,8 +55,8 @@ def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
             start=str(now.date().replace(day=1))
         rows = db.execute("""SELECT c.*,a.doc,a.result,a.received FROM candidates c JOIN archive a USING(uid)
           WHERE c.state IN ('proposal','legacy','mention') AND a.dirty=0
-          AND (substr(json_extract(a.doc,'$.published'),1,10)>=? OR substr(a.received,1,10)>=?)
-          ORDER BY a.received DESC""",(start,start))
+          AND substr(json_extract(a.doc,'$.published'),1,10) BETWEEN ? AND ?
+          ORDER BY a.received DESC""",(start,str(now.date())))
         groups = {}
         for row in rows:
             a, r = json.loads(row["doc"]), json.loads(row["result"])
@@ -64,14 +64,28 @@ def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
         html = ['<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
                 '<style>body{max-width:940px;padding:4%;margin:auto;font:16px/1.7 sans-serif;color:#161616}a{color:inherit}h2,article{border-top:1px solid #bbb;padding:10px 0}small{color:#555}article{overflow-wrap:anywhere}</style>',
                 '<a href="daily.html">日次</a>　<a href="weekly.html">週次</a>　<a href="monthly.html">月次</a>',
-                f'<h1>企業監視　{label}</h1>{start} 〜 {now:%Y-%m-%d %H:%M} JST　公表日または保存日',
+                f'<h1>企業監視　{label}</h1>{start} 〜 {now:%Y-%m-%d %H:%M} JST　保存された公表日基準',
                 f'<p>今回の取得差分 {stats["new_articles"]}　新規候補 {stats["added"]}　照合待ち {stats["queue"]}　候補保存 {stats["pending"]}</p>',
                 '<p>取得・処理状況　'+escape(str(stats["errors"] + stats["alerts"]) if stats["errors"] or stats["alerts"] else '正常')+'</p>',
                 '<p>監視候補と確定イベントを分離。投資額・能力・純増は合計しない。取引関係は未確認。</p>']
         states = {x["uid"]:x for x in db.execute("SELECT * FROM worklist")} if "states" in stats else {}
         html.append("<h2>01　優先して確認</h2>")
         featured = []
+        details = {k:json.loads(v) for k,v in db.execute("SELECT uid,detail FROM reading")} if "body" in stats else {}
+        if "body" in stats:
+            b=stats["body"]
+            html.append(f"<p>今回の保存ページ読取 {b['fetched']}　失敗 {b['failed']}　待ち {b['pending']}　累計本文検索 {b['searched']}（部分含む）　定時AI精読なし</p>")
         for group in groups.values():
+            row,a,r = group[0]
+            detail=details.get(row["uid"],{})
+            if detail.get("checked") and len(featured)<5:
+                key=states[row["uid"]]["project"] or row["uid"]
+                if key not in featured:
+                    featured.append(key)
+                    html.append('<p><a href="#n'+escape(row["uid"])+'">L'+str(detail["level"])+'</a>　'+escape(detail["note"])+'</p>')
+        for group in groups.values():
+            if len(featured)>=5:
+                break
             row,a,r = group[0]
             case = states.get(row["uid"])
             if case and case["state"]=="続報候補":
@@ -141,7 +155,9 @@ def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
             tags = " ・ ".join(r["tags"])
             parts = [escape(info),link(a),escape(tags), "旧経路処理済" if row["state"]=="legacy" else "未確定"]
             if case:
-                parts += [escape(case["state"]+"　"+case["reason"]),escape("次の確認　"+case["task"])]
+                item = details.get(row["uid"],{})
+                note = ("L"+str(item["level"])+"　"+item["note"]) if item else "次の確認　"+case["task"]
+                parts += [escape(case["state"]+"　"+case["reason"]),escape(note)]
                 p=projects.get(case["project"])
                 if p:
                     parts.append(link(dict(id=case["project"],title=p["name"])))

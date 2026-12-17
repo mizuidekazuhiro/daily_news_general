@@ -48,7 +48,11 @@ def render(stats, records, today):
                        f"　注意 {alerts}件\n公表日基準。設備能力・投資額は未集計。"))
     items = []
     used = set()
-    order = {"続報候補": 0, "分析済み": 1, "追加根拠待ち": 2}
+    order = {"続報候補": 0, "分析済み": 1, "一次判定済み":1, "追加根拠待ち": 2}
+    if "body" in stats:
+        b=stats["body"]
+        result.append(text(f"\n保存本文検索 {b['searched']}件（一部取得を含む累計）　今回取得 {b['fetched']}件　"
+                           f"取得待ち {b['pending']}件　失敗 {b['failed']}件　外部AI精読 0件"))
     for row in records:
         if row["state"] not in order or not re.fullmatch(r"[0-9a-fA-F-]{32,36}", row["uid"]):
             continue
@@ -59,7 +63,8 @@ def render(stats, records, today):
         if verdict["decision"] in ("outside", "suppressed", "check_identity"):
             continue
         key = (row["project"] or row["digest"])
-        rank = (order[row["state"]], row["priority"], -int(date.replace("-", "")), row["uid"])
+        detail = json.loads(row["detail"] or "{}") if "detail" in row.keys() else {}
+        rank = (not detail.get("checked",False),order[row["state"]], row["priority"], -int(date.replace("-", "")), row["uid"])
         items.append((rank, date, key, row, article, verdict))
     for label, start in [("日次", today-timedelta(days=1)), ("週次", today-timedelta(days=6)),
                          ("月初来", today.replace(day=1))]:
@@ -82,9 +87,10 @@ def render(stats, records, today):
             result.append(text(title, row["uid"]))
             if row["project"]:
                 result.append(text("　前回の記録", row["project"]))
-            task = row["task"]
-            if row["project"]:
-                task = "前回の発表と日付・契約先・数量を対照し、再報道か条件変更かを確認"
+            detail = json.loads(row["detail"] or "{}") if "detail" in row.keys() else {}
+            task = ("L"+str(detail["level"])+("・個別検証　" if detail.get("checked") else "・機械抽出　")+detail["note"]) if detail else row["task"]
+            if detail.get("previous"):
+                result.append(text("　先行記事",detail["previous"]))
             result.append(text("\n"+task+"\n"))
             count += 1
             if count >= 4:
@@ -102,8 +108,10 @@ def snapshot(root, today):
         stats = json.loads(db.execute("SELECT report FROM runs ORDER BY started DESC LIMIT 1").fetchone()[0])
         if stats["started"] != json.loads((root/"watch-run.json").read_text("utf8"))["started"]:
             raise RuntimeError("Run changed")
-        rows = db.execute("""SELECT w.uid, w.project, w.state, w.priority, w.task, a.digest, a.doc, a.result
-                          FROM worklist w JOIN archive a USING(uid)
+        extra = "d.detail" if "body" in stats else "NULL"
+        join = "LEFT JOIN reading d USING(uid)" if "body" in stats else ""
+        rows = db.execute(f"""SELECT w.uid, w.project, w.state, w.priority, w.task, a.digest, a.doc, a.result,{extra} AS detail
+                          FROM worklist w JOIN archive a USING(uid) {join}
                           WHERE substr(json_extract(a.doc,'$.published'),1,10)>=?""",
                           (str(min(today.replace(day=1),today-timedelta(days=6))),))
         return render(stats, rows, today)
@@ -131,6 +139,12 @@ def sync(path, target, desired, read, write):
         raise RuntimeError("Manual edit")
     changed = live != after
     if changed:
+        old = read()["paragraph"]["rich_text"]
+        if digest(old)!=live:
+            raise RuntimeError("Changed while saving")
+        history = path.parent/"history"
+        history.mkdir(exist_ok=True)
+        save(history/(live+".json"), old)
         save(path, dict(block=target["block"], last=live, pending=after))
         try:
             write(desired)

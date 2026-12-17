@@ -76,6 +76,16 @@ class Budget:
                    WHERE category LIKE 'phase6-%'""").fetchone()
                 if uncertain or total+maximum > PHASE_LIMIT:
                     raise RuntimeError("Validation paused")
+                if category == "phase6-body8":
+                    # One-off evaluation only. Leave the scheduled trials' reservations intact.
+                    if not (20261217 <= int(now.strftime("%Y%m%d")) <= 20261220):
+                        raise RuntimeError("Evaluation closed")
+                    midnight=now.replace(hour=0,minute=0,second=0,microsecond=0)
+                    for start,limit in ((midnight,40_000_000),(midnight.replace(day=1),80_000_000)):
+                        used=db.execute("SELECT coalesce(sum(liability),0) FROM calls WHERE category=? AND started>=?",
+                                        (category,start.timestamp())).fetchone()[0]
+                        if used+maximum>limit:
+                            raise RuntimeError("Evaluation budget")
                 if category == FOLLOW_ON:
                     follow_on_guard(db, now, maximum)
                 if category == TRIAL:

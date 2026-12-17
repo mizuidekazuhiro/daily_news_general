@@ -1,5 +1,6 @@
 """Local-only case work. Analysis completion never means event confirmation."""
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime
 import json
 
@@ -24,11 +25,11 @@ def decide(a, r, projects, duplicate):
         if a["published"][:10] < p["Last Updated"][:10]:
             return "参考情報", "案件の更新以前。背景資料", p["id"]
         return "続報候補", "同日または後発。新事実は原文照合前", p["id"]
-    if r["early"] or not a["text"]:
+    if r["early"] or not a["text"] and r.get("body_quality") not in ("FULL_TEXT_VERIFIED","FULL_TEXT_UNVERIFIED"):
         return "追加根拠待ち","初期兆候または見出しのみ",None
     if r["decision"] in ("mention","explore"):
         return "参考情報","探索記録。事業主体と具体的な変化を未確認",None
-    return "分析済み","一次判定と確認事項の作成まで。案件同定前",None
+    return "一次判定済み","案件同定前。AI精読・確定は別工程",None
 
 
 def action(r):
@@ -47,7 +48,8 @@ def action(r):
 
 def assess(db,stats,now,originals):
     projects = {p["id"]:p for p in originals}
-    db.executescript("""
+    if not db.in_transaction:
+        db.executescript("""
     CREATE TABLE IF NOT EXISTS assessment(uid TEXT PRIMARY KEY, revision TEXT, state TEXT,
        priority INTEGER, reason TEXT, owner TEXT, source TEXT, project TEXT, version TEXT,
        entered REAL, checked REAL, retry INTEGER, due REAL, task TEXT);
@@ -70,7 +72,7 @@ def assess(db,stats,now,originals):
                                      uid in projects.get(k,{}).get("General Sources",[]),
                                      uid in projects.get(k,{}).get("Nikkei Sources",[])) for k in r["links"]]])
         retry = 0
-        if prior and prior["revision"]==revision:
+        if prior and prior["revision"]==revision and prior["state"]!="分析済み":
             if prior["state"]!="再試行" or started < prior["due"]:
                 continue
             retry = prior["retry"]
@@ -84,7 +86,7 @@ def assess(db,stats,now,originals):
             state = "再試行" if retry<3 else "処理失敗"
             reason,task,pid=type(exc).__name__,"参照設定・案件整合性を確認",None
             due=started+3600*2**retry
-        with transaction(db):
+        with (nullcontext() if db.in_transaction else transaction(db)):
             owner = "要確認" if state=="人間確認" else "local"
             entered = prior["entered"] if prior and prior["state"]==state else started
             db.execute("INSERT OR REPLACE INTO assessment VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

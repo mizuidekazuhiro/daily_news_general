@@ -60,6 +60,12 @@ def upsert(db, a, priority=2):
     previous = db.execute("SELECT doc FROM archive WHERE uid=?", (uid,)).fetchone()
     if previous and json.loads(previous[0]) == a:
         return 0
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='body_store'").fetchone():
+        from src.intelligence_watch_body import index, schedule
+        index(db,uid,normalize(a["title"]+" "+a["text"]))
+        if a["source"] in ("general","nikkei"):
+            db.execute("DELETE FROM body_queue WHERE uid=?",(uid,))
+            schedule(db,a,0 if a.get("processed") else 1)
     doc = encode(a)
     # Group identical reports for display only. Evidence and row identity never collapse.
     digest = key_for([a["published"], normalize(a["title"]) or uid])
@@ -176,7 +182,24 @@ def evaluate(db, engine, day, stats, limit):
         with transaction(db):
             for row in rows:
                 a = json.loads(row["doc"])
-                r = engine.route(a, day)
+                from src.intelligence_watch_body import enriched
+                full = enriched(db,a)
+                r = engine.route(full, day)
+                if full is not a:
+                    baseline = engine.route(a,day)
+                    r["body_quality"] = full["coverage"]
+                    # A body-only link must survive a paragraph-level check.
+                    additions = set(r["links"])-set(baseline["links"])
+                    if additions:
+                        supported = set()
+                        for line in full["text"].splitlines():
+                            passage = engine.route(dict(a,title="",text=line),day)
+                            supported.update(passage["links"])
+                        if additions-supported or len(r["links"])>1 or full["coverage"]!="FULL_TEXT_VERIFIED":
+                            r.update(decision="check_identity",notify=False)
+                    if set(baseline["links"])-set(r["links"]):
+                        r.update(decision="check_identity",notify=False)
+                        r["previous_links"]=baseline["links"]
                 uid = row["uid"]
                 stats["evaluated"][r["primary"] or "other"] += 1
                 reason = r["decision"]
@@ -209,7 +232,8 @@ def brief(db, cfg, engine, approved):
         for term in terms(r):
             for row in db.execute("""SELECT uid,doc FROM archive WHERE instr(plain,?)>0
                                     ORDER BY received DESC LIMIT 15""",(normalize(term),)):
-                a = json.loads(row["doc"])
+                from src.intelligence_watch_body import enriched
+                a = enriched(db,json.loads(row["doc"]))
                 names = engine.names.entities(normalize(a["title"]+" "+a["text"]))
                 if k in names and row["uid"] not in [m["id"] for m in matches]:
                     peers.update(cfg.people[z]["Name"] for z in names-{k} if z not in cfg.paused)
@@ -241,6 +265,10 @@ def run(root, reader, owner, db, stats, now):
     originals = list(reader.rows("projects"))
     projects = project_index(bind(originals,cfg))
     engine = Monitor(cfg, projects)
+    body_limit = owner.get("body_limit",0)
+    if body_limit:
+        from src.intelligence_watch_body import initialize, drain, schedule
+        initialize(db)
     invalidate(db, cfg, projects)
     day = now.date().isoformat()
     for source in ("general","nikkei"):
@@ -251,7 +279,13 @@ def run(root, reader, owner, db, stats, now):
                 raise RuntimeError("Need bootstrap")
             since = (datetime.fromisoformat(checkpoint)-timedelta(minutes=5)).isoformat()
             where = {"timestamp":"last_edited_time","last_edited_time":{"on_or_after":since}}
-            pull(db,source,(article(r,source) for r in reader.rows(source,where)),started,stats)
+            def docs():
+                for row in reader.rows(source,where):
+                    doc = article(row,source)
+                    if body_limit:
+                        doc.update({k:row.get(k) for k in ("Full Text Status","Text Length","BodyHash","Edition","Source")})
+                    yield doc
+            pull(db,source,docs(),started,stats)
         except Exception as error:
             failure(db, source, started, stats, error)
     for target in cfg.feeds:
@@ -268,6 +302,22 @@ def run(root, reader, owner, db, stats, now):
             pull(db,key,read_feed(target,owner["feeds"]),started,stats)
         except Exception as error:
             failure(db,key,started,stats,error)
+    if body_limit:
+        with transaction(db):
+            for uid,doc in db.execute("""SELECT a.uid,a.doc FROM archive a JOIN candidates c USING(uid)
+                   LEFT JOIN body_store b USING(uid) WHERE c.state='proposal' AND a.origin IN ('general','nikkei')
+                   AND (b.uid IS NULL OR b.edited IS NOT json_extract(a.doc,'$.edited') OR b.origin='prior_excerpt')"""):
+                schedule(db,json.loads(doc),2)
+            # New entity hits and existing-project terms precede routine page reads.
+            for uid,doc in db.execute("""SELECT q.uid,a.doc FROM body_queue q JOIN archive a USING(uid)
+                                         WHERE q.priority=1 ORDER BY a.received DESC LIMIT 500"""):
+                doc=json.loads(doc)
+                first=engine.route(doc,day)
+                if first["links"] or first["notify"] or "T1" in first["paths"]:
+                    schedule(db,doc,0)
+        stats["body"] = drain(db,reader.request,min(60,body_limit))
+        if stats["body"]["failed"] or stats["body"]["oldest_days"]>=3:
+            stats["alerts"].append("body_queue")
     evaluate(db, engine, day, stats, owner["chunks"])
     stats["entities"] = list(brief(db,cfg,engine,owner["feeds"]))
     stats["feeds"] = {"rss:"+r["id"]:r["Label"] for r in cfg.feeds}
@@ -278,7 +328,22 @@ def run(root, reader, owner, db, stats, now):
         confirmed = None
     metrics(db, stats, now)
     from src.intelligence_watch_cases import assess
-    assess(db,stats,now,originals)
+    if body_limit and db.execute("SELECT 1 FROM sqlite_master WHERE name='assessment'").fetchone():
+        with transaction(db):
+            assess(db,stats,now,originals)
+    else:
+        assess(db,stats,now,originals)
+    if body_limit:
+        from src.intelligence_watch_reading import annotate
+        cards_path = root/"checked-notes.json"
+        cards = {}
+        if cards_path.exists() and sha256(cards_path.read_bytes()).hexdigest()==owner.get("notes_sha"):
+            cards=json.loads(cards_path.read_text("utf8"))
+        with transaction(db):
+            annotate(db,projects,cards)
+        stats["body"].update(dict(db.execute("SELECT quality,count(*) FROM body_store GROUP BY quality")))
+        stats["body"]["searched"] = db.execute("""SELECT count(*) FROM archive a JOIN body_store b USING(uid)
+            WHERE a.dirty=0 AND b.clean<>'' AND b.edited IS json_extract(a.doc,'$.edited')""").fetchone()[0]
     stats["alerts"] = [a for a in stats["alerts"] if a not in ("review_age","backlog_growth")]
     def backlog(s):
         return sum(s.get("states",{}).get(k,0) for k in ("人間確認","企業確認待ち","処理失敗","再試行"))

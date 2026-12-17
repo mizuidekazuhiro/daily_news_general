@@ -26,7 +26,7 @@ class ReadOnly:
         self.calls = 0
 
     def __call__(self, path, data):
-        if not re.fullmatch(r"(?:data_sources/[a-f0-9-]+(?:/query)?|pages/[a-f0-9-]+/properties/[^/]+)", path):
+        if not re.fullmatch(r"(?:data_sources/[a-f0-9-]+(?:/query)?|pages/[a-f0-9-]+/properties/[^/]+|blocks/[a-f0-9-]{32,36}/children(?:\?start_cursor=[A-Za-z0-9_-]+)?)", path):
             raise ValueError("Invalid source query")
         if (data is not None) != path.endswith("/query"):
             raise ValueError("Read-only queries only")
