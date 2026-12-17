@@ -307,6 +307,10 @@ def run(root, reader, owner, db, stats, now):
         except Exception as error:
             failure(db,key,started,stats,error)
     if body_limit:
+        screening = None
+        if owner.get("selection"):
+            from src.intelligence_watch_selection import Selector
+            screening=Selector(engine)
         with transaction(db):
             for uid,doc in db.execute("""SELECT a.uid,a.doc FROM archive a JOIN candidates c USING(uid)
                    LEFT JOIN body_store b USING(uid) WHERE c.state='proposal' AND a.origin IN ('general','nikkei')
@@ -317,7 +321,8 @@ def run(root, reader, owner, db, stats, now):
                                          WHERE q.priority=1 ORDER BY a.received DESC LIMIT 500"""):
                 doc=json.loads(doc)
                 first=engine.route(doc,day)
-                if first["links"] or first["notify"] or "T1" in first["paths"]:
+                if first["links"] or first["notify"] or "T1" in first["paths"] or (
+                        screening and screening.select(doc,day,first)["critical"]):
                     schedule(db,doc,0)
         stats["body"] = drain(db,reader.request,min(120,body_limit))
         from src.intelligence_watch_body import refresh_boundaries
@@ -469,7 +474,10 @@ def main():
         db.execute("INSERT INTO runs VALUES(?,?,?)",(started,stats["ok"],encode(stats)))
         atomic(root/"watch-run.json",encode(stats))
         with (root/"runs.jsonl").open("a",encoding="utf8") as f:
-            f.write(encode({k:v for k,v in stats.items() if k!="entities"})+"\n")
+            public={k:v for k,v in stats.items() if k!="entities"}
+            if "selection" in public:
+                public["selection"]={k:v for k,v in public["selection"].items() if k!="notes"}
+            f.write(encode(public)+"\n")
         return 0 if stats["ok"] else 2
 
 
