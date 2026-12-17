@@ -16,6 +16,16 @@ from src.intelligence_queue import exclusive
 JST = timezone(timedelta(hours=9))
 
 
+def question_links(p):
+    # One Notion text run per distinct article, including all question numbers.
+    groups={}
+    for number,uid in p.get("links",[]):
+        if re.fullmatch("[a-f0-9-]{32,36}",uid):
+            groups.setdefault(uid,[]).append(str(number))
+    return [text("　問"+",".join(numbers)+"の資料候補",uid)
+            for uid,numbers in groups.items() if len(",".join(numbers))<1800]
+
+
 def publication_url(url):
     # The block API returns query-space as %20. Preserve literal plus in paths
     # and percent-encoded plus in parameters. Never normalize manual edits.
@@ -268,11 +278,17 @@ def selection_report(stats,records,today):
                     facts.append((e["site"]+" "+v).strip())
             if facts:
                 parts.append(text("本文の数値候補　"+" ／ ".join(dict.fromkeys(facts))[:210]+"\n"))
+    research=stats.get("platform",{})
+    links=question_links(research)
+    sources=len({r[2] for r in research.get("references",[])})
+    chunks_needed=(len(research.get("brief",""))+899)//900
+    # Share the 100-run display budget. The underlying selection is unaffected.
+    section_budget=max(20,min(68,78-len(links)-sources-chunks_needed)) if "platform" in stats else 80
     def section(label,predicate,limit):
         heading(label)
         before=len(used)
         for r in selected:
-            if len(used)-before>=limit or len(parts)>=(68 if "platform" in stats else 80):
+            if len(used)-before>=limit or len(parts)>=section_budget:
                 break
             if r["grouping"] not in used and predicate(r,meta[r["uid"]]):
                 show(r)
@@ -323,9 +339,9 @@ def selection_report(stats,records,today):
                 ref=text("\n問"+",".join(numbers)+"　"+label)
                 ref["text"]["link"]={"url":publication_url(url)}
                 parts.append(ref)
-        for number,uid in p.get("links",[]):
-            if len(parts)<100 and re.fullmatch("[a-f0-9-]{32,36}",uid):
-                parts.append(text(f"　問{number}の最新資料",uid))
+        if len(parts)+len(links)>100 and len(parts)<100:
+            parts.append(text("\n全テーマの出典は監視PCの research.html に掲載。"))
+        parts.extend(links[:max(0,100-len(parts))])
     if len(parts)>100:
         raise ValueError("Block budget exceeded")
     return parts

@@ -102,3 +102,10 @@ def test_body_correction_while_already_queued(db):
     db.execute("DELETE FROM selection_queue WHERE uid='a'")
     store(db,article,"a later correction",article,replay=True)
     assert db.execute("SELECT reason FROM selection_queue WHERE uid='a'").fetchone()[0]=="text"
+
+
+def test_duplicate_reference_keeps_late_question_numbers():
+    from src.intelligence_watch_bulletin import question_links
+    refs=question_links({"links":[(i,"d"*32) for i in range(1,15)]})
+    assert len(refs)==1
+    assert "11,12,13,14" in refs[0]["text"]["content"]
