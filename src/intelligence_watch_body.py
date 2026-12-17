@@ -118,8 +118,12 @@ def quality(raw, meta, incomplete=False, *, held=None):
     elif incomplete or re.search(r"…(?:\s|$)|\.{3}$|\[continued\]|続きを読む",cleaned) or (
             not exact and (claim or meta.get("Text Length"))):
         kind = "PARTIAL_TEXT"
-    elif (exact and not held and len(cleaned)>(180 if status=="saved" else 900)
-          and len(re.findall(r"[。.!?」”]",cleaned))>=3 and len(cleaned)>len(raw)*.65
+    elif (exact and not held and ((len(cleaned)>(180 if status=="saved" else 900)
+          and len(re.findall(r"[。.!?」”]",cleaned))>=3)
+          or (claim and status=="saved" and meta.get("Text Length")==len(raw.strip())
+              and cleaned==raw.strip() and len(re.findall(r"[。!?！？]|\.(?:\s|$)",cleaned))>=2
+              and not re.search(r"preview|抜粋|要約|続き|概要のみ",cleaned,re.I)))
+          and len(cleaned)>len(raw)*.65
           and not re.search(r"subscribe|footer|advertisement|copyright|browser|cookies|privacy policy|share price|log in|sign up|転載|ログイン|無料会員|記事一覧|your email|related articles|directly to WhatsApp|straight in your inbox|investment adviser|financial instruments|for correction\.",cleaned,re.I)
           and not re.search(r"log in to|access denied|enable cookies|captcha|temporarily unavailable",cleaned,re.I)
           and re.search(r'[。.!?」”）)]\s*$',cleaned)):

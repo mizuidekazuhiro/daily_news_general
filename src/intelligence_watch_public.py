@@ -100,6 +100,22 @@ def local(db,path,now):
                     host=urlsplit(t["RSS"]).hostname
                     if valid_host(host):
                         proposals[key,host,"rss"]+=1
+        # An article's host is a lead, never an issuer credential.
+        if reader.execute("SELECT 1 FROM sqlite_master WHERE name='rq_hit'").fetchone():
+            for q,host,n in reader.execute("""SELECT topic,source,count(*) FROM rq_hit
+                   JOIN selection USING(uid) WHERE json_extract(detail,'$.weak')=0
+                   GROUP BY topic,source"""):
+                if q in config[1] and valid_host(host):
+                    proposals["",host,"question:"+q]+=n
+        if reader.execute("SELECT 1 FROM sqlite_master WHERE name='theme_config'").fetchone():
+            latest=reader.execute("SELECT data FROM theme_config ORDER BY t DESC LIMIT 1").fetchone()
+            for pid,row in json.loads(latest[0] if latest else "{}").items():
+                try:
+                    link=urlsplit(row.get("情報源候補") or "")
+                    if link.scheme=="https" and valid_host(link.hostname) and not link.username:
+                        proposals["",link.hostname,"suggested:"+pid]+=1
+                except ValueError:
+                    continue
         for q,spec in config[1].items():
             for name in spec.get("entities",[])+spec.get("related",[]):
                 key=next((k for k,e in by_key.items() if e["id"]==name),None)
@@ -175,6 +191,27 @@ def document(p,url):
     return bool(re.fullmatch(p["document"],urlsplit(url).path,re.I))
 
 
+def queue_images(folder,raw,data,pages):
+    """Off-line review only. The original and its quality assessment remain intact."""
+    if not pages or not data.startswith(b"%PDF-"):
+        return
+    import pypdfium2 as pdf
+    out=folder/"ocr"
+    out.mkdir(exist_ok=True)
+    with pdf.PdfDocument(data) as book:
+        for n in pages:
+            if shutil.disk_usage(out).free<4*1024**3:
+                raise OSError("disk")
+            dest=out/(raw+"-"+str(n)+".png")
+            if not dest.exists():
+                page=book[n-1]
+                bitmap=page.render(scale=min(3.3,2900/max(page.get_size())))
+                bitmap.to_pil().save(dest.with_suffix(".tmp"),format="PNG")
+                dest.with_suffix(".tmp").replace(dest)
+                bitmap.close()
+                page.close()
+
+
 def receive(db,fetcher,row,p):
     uid=row['id']
     last=db.execute("SELECT max(started) FROM visit WHERE id=?",(uid,)).fetchone()[0]
@@ -205,6 +242,11 @@ def receive(db,fetcher,row,p):
                     status="NEW" if not row["raw"] else "CHANGED"
                     if document(p,url):
                         doc=extract(data,h.get("Content-Type",""),url)
+                        if getattr(fetcher,"review_folder",None) and doc.get("ocr"):
+                            try:
+                                queue_images(fetcher.review_folder,raw,data,doc["ocr"])
+                            except Exception as e:
+                                doc["render_error"]=type(e).__name__
                         if not doc['units']:
                             raise ValueError(doc['quality'])
                         revision=preserve(db,uid,now,raw,doc)
@@ -295,7 +337,8 @@ def cycle(db,path,rules,fetcher,deadline):
             if key not in policies or not permitted(policies[key],url):
                 if state in ("ACTIVE","VERIFIED","TEMPORARILY_UNAVAILABLE"):
                     db.execute("UPDATE source SET state='INACTIVE' WHERE id=?",(uid,))
-            elif state=="INACTIVE":
+            elif state in ("INACTIVE","REVIEW_REQUIRED") and not db.execute(
+                    "SELECT error FROM source WHERE id=?",(uid,)).fetchone()[0]:
                 db.execute("UPDATE source SET state='VERIFIED' WHERE id=?",(uid,))
     attempts=collections.Counter()
     while time.monotonic()<deadline and fetcher.calls<fetcher.maximum:
@@ -384,7 +427,9 @@ def main():
                 if latest and time.time()-latest<6*3600 and (folder/"status.json").exists():
                     print("Recent run; no network access")
                     return
-            result=cycle(db,folder.parent/"watch.db",rules,Fetcher(min(48,rules["limit"])),time.monotonic()+650)
+            fetcher=Fetcher(min(48,rules["limit"]))
+            fetcher.review_folder=folder
+            result=cycle(db,folder.parent/"watch.db",rules,fetcher,time.monotonic()+650)
             brief=describe(db,result)
             from src.intelligence_watch_public_report import report_html
             report=folder/"research.next"
@@ -393,6 +438,17 @@ def main():
             tmp=folder/"status.next"
             tmp.write_text(pack(dict(summary=brief,result=result)),encoding="utf8")
             tmp.replace(folder/"status.json")
+            if (folder/"ocr").is_dir():
+                import subprocess
+                exe=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+                command=Path(__file__).resolve().parents[1]/"scripts/watch_ocr.ps1"
+                try:
+                    subprocess.run([str(exe),"-NoProfile","-NonInteractive","-File",str(command),
+                                    "-Folder",str(folder/"ocr")],timeout=80,check=True,creationflags=subprocess.CREATE_NO_WINDOW)
+                    state="completed"
+                except (OSError,subprocess.SubprocessError) as e:
+                    state=type(e).__name__
+                (folder/"ocr-status.json").write_text(pack(dict(time=time.time(),state=state)),encoding="utf8")
             print(pack(brief))
 
 

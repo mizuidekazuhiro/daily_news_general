@@ -213,6 +213,9 @@ def refresh(db, load, stamp=None):
     """)
     try:
         cfg = Settings(load())
+        last_ok = db.execute("SELECT value FROM refreshes JOIN snapshots ON version=id WHERE state='fresh' ORDER BY seq DESC LIMIT 1").fetchone()
+        if last_ok and any(v and not cfg.raw.get(k) for k,v in json.loads(last_ok[0]).items() if k in TABLES):
+            raise ValueError("Empty master response")
     except Exception as exc:
         last = db.execute("""SELECT version,checked,value FROM refreshes JOIN snapshots
                            ON version=id WHERE state='fresh' ORDER BY seq DESC LIMIT 1""").fetchone()

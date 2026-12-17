@@ -136,6 +136,9 @@ def update(db,request,owner,now,stats,master=None):
                     db.execute("INSERT INTO reference_history VALUES(?,?,?,?)",(namespace,uid,stamp,data))
     try:
         questions,feedback=definitions(request,owner["research"])
+        if owner.get("themes"):
+            from src.intelligence_watch_themes import integrate
+            questions=integrate(db,request,owner['themes'],questions,stamp)
     except (KeyError,TypeError,ValueError,RuntimeError):
         stats["alerts"].append("research_settings")
         p["brief"]="調査設定を読めません。前回履歴を保持し、今回の更新は保留。"

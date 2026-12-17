@@ -1,4 +1,14 @@
 {
+  "binder": {"terms":["セメント","cement","semen portland","セメントメーカー"]},
+  "construction-input": {"terms":["建設資材","建材","building materials","construction materials"]},
+  "renewables": {"terms":["再生可能エネルギー","再エネ","renewable energy"]},
+  "datacentre": {"terms":["データセンター","data center","data centre","datacenter"]},
+  "recovery": {"terms":["リサイクル","再資源化","recycling","resource recovery"]},
+  "freight": {"terms":["物流","logistics","freight"]},
+  "archipelago": {"terms":["インドネシア","indonesia","indonesian"]},
+  "region-me": {"terms":["中東","middle east","GCC"]},
+  "region-eu": {"terms":["欧州","ヨーロッパ","europe","european"]},
+  "region-us": {"terms":["米国","アメリカ","United States","USA","U.S."]},
   "sections": {
     "terms": [
       "形鋼",

@@ -239,6 +239,9 @@ def main():
         try:
             parts = snapshot(root, now.date())
             record["changed"] = sync(folder/"status.json", conf, parts, request, request)
+            if conf.get("digest_enabled"):
+                from src.intelligence_watch_digest import publish
+                record["digest"]=publish(root,token,now)
             record["ok"] = True
         except Exception as exc:
             record["error"] = type(exc).__name__

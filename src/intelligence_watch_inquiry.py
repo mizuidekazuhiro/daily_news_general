@@ -72,6 +72,11 @@ def interpret(fields,aliases):
         owners=names+[t for t in tokens if t.isupper()]
         raw=[g for g in (owners,locations) if g]
         raw+=[[CONCEPTS[c]["terms"][0]] for c in concepts if c not in ("orders","start","civil","spec")]
+        from src.intelligence_watch_themes import keywords
+        extra=[w for w in keywords(question) if not any(norm(w) in norm(v) for g in raw for v in g)
+               and not any(norm(w)==norm(v) for c in concepts for v in CONCEPTS[c]["terms"])]
+        if extra and len(raw)<2:
+            raw.extend([term] for term in extra)
     groups=[]
     fuzzy=[]
     for words in raw:
@@ -93,7 +98,7 @@ def interpret(fields,aliases):
             fuzzy.append(sorted(weak))
     return dict(groups=groups,weak=fuzzy,entities=sorted(ids),related=sorted(linked),sites=locations,
                 concepts=concepts,purpose=question,period=re.findall(r"\d{4}年|\d+か月",question) or ["全期間"],
-                priority="重点" if "重点" in question else "登録順",frequency="日次差分",next=need or question,
+                keywords=extra if not query else [],priority="重点" if "重点" in question else "登録順",frequency="日次差分",next=need or question,
                 review=need=="検索式を確認" or not groups or (not query and not (names or locations or concepts)))
 
 
@@ -107,7 +112,8 @@ STAGES=[
  ("試運転",r"試運転開始|commissioning (?:has )?started"),
  ("据付",r"据付工事|installation underway"),
  ("土木工事",r"civil works? (?:is |are )?(?:underway|in progress)|土木工事進行"),
- ("着工",r"起工式|着工した|建設開始|groundbreaking|broke ground"),
+ ("起工式",r"起工式|groundbreaking|broke ground"),
+ ("着工",r"着工した|建設開始|construction (?:has )?(?:begun|started)"),
  ("受注",r"受注した|受注済|won (?:an? )?(?:contract|order)|received an order"),
  ("発注",r"発注済|発注した|注文済|has contracted|placed an order|orders?.{0,55}(?:been )?placed|\bordered\b|awarded .{0,30}contracts?"),
  ("取締役会承認",r"取締役会.{0,10}承認|board approved"),
@@ -191,7 +197,7 @@ def scan(db,questions,now,master):
     tests={k:(compile_query(z),matcher(questions[k][2].split("/")),matcher(questions[k][3].split("/"))) for k,z in plans.items()}
     refs=db.execute("""SELECT uid,version,published,url,locator,title,body,note FROM rq_source
                       WHERE rowid IN (SELECT max(rowid) FROM rq_source GROUP BY uid)""").fetchall()
-    config=encode([questions,plans,CONCEPTS,[(r[0],r[1]) for r in refs],references,"12.3"])
+    config=encode([questions,plans,CONCEPTS,[(r[0],r[1]) for r in refs],references,"17.1"])
     version=key_for(config)
     last=db.execute("SELECT version,at FROM rq_log ORDER BY at DESC LIMIT 1").fetchone()
     stamp=now.timestamp()
@@ -200,6 +206,11 @@ def scan(db,questions,now,master):
             "monthly" if local.strftime("%Y%m")!=now.strftime("%Y%m") else
             "weekly" if local.isocalendar()[:2]!=now.isocalendar()[:2] else "delta")
     out={k:{} for k in plans}
+    changed_only=None
+    if reason=="configuration" and last:
+        old_config=json.loads(db.execute("SELECT config FROM rq_log WHERE at=?",(last[1],)).fetchone()[0])
+        if old_config[2:]==json.loads(config)[2:]:
+            changed_only={k for k,v in plans.items() if old_config[1].get(k)!=v or old_config[0].get(k)!=questions[k]}
     old={(k,u):d for k,u,d in db.execute("SELECT * FROM rq_hit")}
     changes={}
     seen=set()
@@ -208,8 +219,11 @@ def scan(db,questions,now,master):
         if z["groups"]:
             first=z["groups"][0]+z["weak"][0]
             seeds[k]=tuple({norm(s).split()[0].rstrip('s') for s in first})
-    def visit(uid,rev,day,title,body,preview,meta):
+    partial_scan=set()
+    def visit(uid,rev,day,title,body,preview,meta,same=False):
         seen.add(uid)
+        if same and changed_only is not None:
+            partial_scan.add(uid)
         lines=[norm(title)]+[norm(x) for x in (body or "").splitlines()]
         joined=" ".join(lines)
         from src.intelligence_watch_body import partition
@@ -218,11 +232,17 @@ def scan(db,questions,now,master):
         history=references.get(uid,[])
         rank=0
         for k,keys in seeds.items():
+            if uid in partial_scan and k not in changed_only:
+                continue
             hit=locate(lines,*tests[k]) if any(a in joined for a in keys) else None
             if not hit and hint and any(a in hint for a in keys):
                 hit=locate([lines[0],hint],*tests[k])
                 if hit:
                     hit.update(weak=True,method="preview",stage=[],numbers=[],evidence=[])
+            if not hit and not questions[k][1] and len(tests[k][0])>=2:
+                # Two independent anchors may occur far apart. Retain as a lead only.
+                if sum(bool(a.search(joined) or a.search(hint)) for a,_ in tests[k][0])>=min(2,len(tests[k][0])-1):
+                    hit=dict(method="partial",weak=True,stage=[],numbers=[],terms=[],evidence=[])
             if not hit:
                 for pid,context in history:
                     if locate([norm(context)],*tests[k]):
@@ -241,23 +261,29 @@ def scan(db,questions,now,master):
             db.execute("INSERT OR REPLACE INTO rq_priority VALUES(?,?)",(uid,rank))
     with transaction(db):
         rows=db.execute("""SELECT s.uid,s.revision,s.day,json_extract(a.doc,'$.title'),b.clean,
-            json_extract(a.doc,'$.text') FROM selection s JOIN archive a USING(uid)
+            json_extract(a.doc,'$.text'),i.rev IS s.revision FROM selection s JOIN archive a USING(uid)
             LEFT JOIN body_store b ON b.uid=s.uid AND b.edited IS json_extract(a.doc,'$.edited')
             LEFT JOIN rq_scan i ON i.uid=s.uid WHERE a.dirty=0 AND NOT EXISTS
             (SELECT 1 FROM selection_queue q WHERE q.uid=s.uid) AND (? OR i.rev IS NOT s.revision)""",
             (reason!="delta",))
         for row in rows:
-            visit(*row,{})
+            visit(*row[:-1],{},row[-1])
         for uid,rev,day,url,loc,title,body,note in refs:
             visit(uid,rev,day,title,body,"",dict(url=url,locator=loc,note=note))
         for (k,u),d in old.items():
-            if k not in plans or (u in seen and (k,u) not in changes):
+            if k not in plans or (u in seen and (k,u) not in changes and (u not in partial_scan or k in changed_only)):
                 db.execute("DELETE FROM rq_hit WHERE topic=? AND uid=?",(k,u))
                 db.execute("INSERT INTO rq_history VALUES(?,?,?,NULL)",(k,u,stamp))
         for (k,u),d in changes.items():
             if old.get((k,u))!=d:
                 db.execute("INSERT OR REPLACE INTO rq_hit VALUES(?,?,?)",(k,u,d))
                 db.execute("INSERT INTO rq_history VALUES(?,?,?,?)",(k,u,stamp,d))
+        if partial_scan:
+            ranks={}
+            for topic,u in db.execute("SELECT topic,uid FROM rq_hit"):
+                if u in partial_scan:
+                    ranks[u]=max(ranks.get(u,0),1+int(len(plans[topic]["groups"])>=3))
+            db.executemany("UPDATE rq_priority SET rank=? WHERE uid=?",((v,k) for k,v in ranks.items()))
         db.execute("INSERT OR REPLACE INTO rq_log VALUES(?,?,?,?,?)",(stamp,version,reason,len(seen),config))
         for k,u,d in db.execute("SELECT * FROM rq_hit ORDER BY json_extract(detail,'$.day') DESC,uid"):
             out[k][u]=json.loads(d)
