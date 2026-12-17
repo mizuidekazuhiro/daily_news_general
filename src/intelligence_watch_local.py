@@ -109,7 +109,7 @@ def invalidate(db, cfg, projects):
     # Compare the effective business data, not editor timestamps.
     def content(r):
         return {k: v for k, v in r.items() if k not in ("edited","created","UpdatedAt")}
-    shared = [cfg.patterns, cfg.topics, cfg.values, [content(r) for r in cfg.rules]]
+    shared = [cfg.patterns, cfg.topics, {k:v for k,v in cfg.values.items() if k!="recall"}, [content(r) for r in cfg.rules]]
     specs = {k: [sorted(v["entities"]), v["anchors"], v["headline"], v["status"], v["since"]]
              for k,v in projects.items()}
     now = {"entities": {k: content(r) for k, r in cfg.people.items()},
@@ -340,6 +340,11 @@ def run(root, reader, owner, db, stats, now):
         confirmed = None
     metrics(db, stats, now)
     from src.intelligence_watch_cases import assess
+    if body_limit and owner.get("selection"):
+        from src.intelligence_watch_selection import refresh_selection
+        stats["selection"]=refresh_selection(db,engine,day)
+        if stats["selection"]["pending"]:
+            stats["alerts"].append("selection_pending")
     if body_limit and db.execute("SELECT 1 FROM sqlite_master WHERE name='assessment'").fetchone():
         with transaction(db):
             assess(db,stats,now,originals)
@@ -353,6 +358,17 @@ def run(root, reader, owner, db, stats, now):
             cards=json.loads(cards_path.read_text("utf8"))
         with transaction(db):
             annotate(db,projects,cards)
+            if "selection" in stats:
+                checked={}
+                for uid,card in cards.items():
+                    if card.get("project"):
+                        continue
+                    bodies={uid:card["hash"],**card.get("dependencies",{})}
+                    if all(db.execute("""SELECT 1 FROM body_store b JOIN archive a USING(uid)
+                        WHERE b.uid=? AND b.hash=? AND b.edited IS json_extract(a.doc,'$.edited')""",
+                        (k,h)).fetchone() for k,h in bodies.items()):
+                        checked[uid]=card["note"]
+                stats["selection"]["notes"]=checked
         stats["body"].update(dict(db.execute("SELECT quality,count(*) FROM body_store GROUP BY quality")))
         stats["body"]["searched"] = db.execute("""SELECT count(*) FROM archive a JOIN body_store b USING(uid)
             WHERE a.dirty=0 AND b.clean<>'' AND b.edited IS json_extract(a.doc,'$.edited')""").fetchone()[0]

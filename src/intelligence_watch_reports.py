@@ -47,6 +47,10 @@ def profiles(entities):
 def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
     projects = projects or {}
     outputs = []
+    selection="selection" in stats
+    if selection:
+        audit_view(root,db,now.date())
+        outputs.append("selection.html")
     for label, name, days in (("日次","daily",1),("週次","weekly",7),("月次","monthly",30)):
         start = str(now.date()-timedelta(days=days-1))
         # The daily morning issue includes yesterday's late articles.
@@ -58,9 +62,10 @@ def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
           AND substr(json_extract(a.doc,'$.published'),1,10) BETWEEN ? AND ?
           ORDER BY a.received DESC""",(start,str(now.date())))
         groups = {}
+        keys=dict(db.execute("SELECT uid,grouping FROM selection WHERE day BETWEEN ? AND ?",(start,str(now.date())))) if selection else {}
         for row in rows:
             a, r = json.loads(row["doc"]), json.loads(row["result"])
-            groups.setdefault(row["digest"],[]).append((row,a,r))
+            groups.setdefault(keys.get(row["uid"],row["uid"]) if selection else row["digest"],[]).append((row,a,r))
         html = ['<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
                 '<style>body{max-width:940px;padding:4%;margin:auto;font:16px/1.7 sans-serif;color:#161616}a{color:inherit}h2,article{border-top:1px solid #bbb;padding:10px 0}small{color:#555}article{overflow-wrap:anywhere}</style>',
                 '<a href="daily.html">日次</a>　<a href="weekly.html">週次</a>　<a href="monthly.html">月次</a>',
@@ -68,6 +73,8 @@ def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
                 f'<p>今回の取得差分 {stats["new_articles"]}　新規候補 {stats["added"]}　照合待ち {stats["queue"]}　候補保存 {stats["pending"]}</p>',
                 '<p>取得・処理状況　'+escape(str(stats["errors"] + stats["alerts"]) if stats["errors"] or stats["alerts"] else '正常')+'</p>',
                 '<p>監視候補と確定イベントを分離。投資額・能力・純増は合計しない。取引関係は未確認。</p>']
+        if selection:
+            html.extend(ranked(db,start,str(now.date()),stats["selection"]))
         states = {x["uid"]:x for x in db.execute("SELECT * FROM worklist")} if "states" in stats else {}
         html.append("<h2>01　優先して確認</h2>")
         featured = []
@@ -181,3 +188,57 @@ def publish(root, db, stats, now, cfg, confirmed=None, projects=None):
         atomic(path,"".join(html))
         outputs.append(path.name)
     return outputs
+
+
+def ranked(db,start,end,s):
+    rows=db.execute("""SELECT s.*,a.doc FROM selection s JOIN archive a USING(uid)
+        WHERE a.dirty=0 AND s.day BETWEEN ? AND ? AND s.selected
+        ORDER BY s.score DESC,s.urgent DESC,s.day DESC,s.uid""",(start,end)).fetchall()
+    yield f'<h2>選定結果　{len(rows)}記事</h2><p>旧条件外から追加 {sum(not r["legacy"] for r in rows)}　再評価待ち {s["pending"]}　<a href="selection.html">見逃し監査・保留一覧</a></p>'
+    yield '<p>点数 → 優先区分 → 公表日 → ID順。上位5組の後に全候補を収録。以下の従来集計とは重複あり。</p>'
+    groups={}
+    for row in rows:
+        groups.setdefault(row["grouping"],[]).append(row)
+    for i,group in enumerate(groups.values()):
+        if i==5:
+            yield '<details><summary>残りの候補をすべて表示</summary>'
+        r=group[0]
+        x=json.loads(r["info"])
+        yield '<article>'+escape(f'{r["day"]}　{r["score"]}点　{x["match"]}　{x["coverage"]}')+'<br>'
+        for item in group:
+            yield link(json.loads(item["doc"]))+'<br>'
+            if item["uid"] in s.get("notes",{}):
+                yield '<strong>個別検証　</strong>'+escape(s["notes"][item["uid"]])+'<br>'
+        yield '<small>'+escape('・'.join(x["paths"])+'　'+' / '.join(x["words"][:10]))+'</small>'
+        for e in x["events"]:
+            if e["site"]:
+                yield '<div>'+escape(f'段落 {e["paragraph"]}　{e["site"]}　{e["role"]}　'+
+                    ('共通記述・数値帰属保留' if e["shared"] else " / ".join(e["values"])))+'</div>'
+        for p in x["projects"]:
+            yield '<div><a href="https://app.notion.com/p/'+escape(p["project"].replace("-",""))+'">'+escape(f'案件候補　{p["status"]}　{p["role"]}　段落 {p["paragraph"]}')+'</a></div>'
+        yield '</article>'
+    if len(groups)>5:
+        yield '</details>'
+
+
+def audit_view(root,db,today):
+    view=['<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+          '<style>body{font:16px/1.6 sans-serif;max-width:940px;margin:auto;padding:4%;overflow-wrap:anywhere}a{color:inherit}p{border-top:1px solid #bbb;padding:10px 0}</style>',
+          '<a href="daily.html">日次</a>　<a href="weekly.html">週次</a>　<a href="monthly.html">月次</a>',
+          f'<h1>選定監査　{today}</h1>判定は重要性の正解を示さない。全記事の判定履歴は watch.db の selection と selection_log に保存。']
+    for k,n in db.execute("SELECT directive,count(*) FROM selection GROUP BY directive"):
+        view.append("　"+escape(k)+f" {n}")
+    for label,clause in [("今日の保留・要確認","s.day=? AND (s.selected=0 OR s.directive='review')"),
+                         ("高リスク・層別無作為抽出","t.day IS NOT NULL")]:
+        view.append('<h2>'+label+'</h2>')
+        for r in db.execute("""SELECT s.*,a.doc,t.kind,t.population,t.weight,t.after FROM selection s JOIN archive a USING(uid)
+           LEFT JOIN selection_sample t ON s.uid=t.uid AND t.day=? WHERE """+clause+" ORDER BY s.score DESC,s.uid",
+           (str(today),str(today)) if '?' in clause else (str(today),)):
+            x=json.loads(r["info"])
+            info=f'{r["day"]}　{r["source"]}　{r["score"]}点　{x["legacy"]} → {x["reason"]}　'+' '.join(x["paths"]+x["terms"])
+            if r["kind"]:
+                info+=f'　{r["kind"]}　母数 {r["population"]}　{r["after"]}'
+                if r["kind"]=="random":
+                    info+=f'　抽出確率 {r["weight"]:.3%}'
+            view.append('<p>'+link(json.loads(r["doc"]))+'<br>'+escape(info)+'</p>')
+    atomic(root/'selection.html',''.join(view)+"</html>")

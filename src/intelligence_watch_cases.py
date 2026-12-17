@@ -11,7 +11,7 @@ from src.intelligence_watch_store import transaction
 def decide(a, r, projects, duplicate):
     links = r["links"]
     if duplicate:
-        return "重複", "同日同表題。別媒体の出典も保持", None
+        return "重複", "同一の検算済み本文。別媒体の出典も保持", None
     if len(links)>1 or r["decision"]=="check_identity":
         return ("人間確認" if links else "企業確認待ち"), "候補競合・同名の検査", None
     if r["decision"] in ("suppressed","outside"):
@@ -59,8 +59,13 @@ def assess(db,stats,now,originals):
     started = now.timestamp()
     count = 0
     changed = 0
-    cases = db.execute("""SELECT a.uid,a.digest,a.doc,a.result,c.enter FROM candidates c
-      JOIN archive a USING(uid) WHERE a.dirty=0 ORDER BY c.enter,a.uid""").fetchall()
+    grouping="a.digest"
+    join=""
+    if "selection" in stats:
+        grouping="coalesce(s.grouping,a.uid)"
+        join="LEFT JOIN selection s USING(uid)"
+    cases = db.execute(f"""SELECT a.uid,{grouping} digest,a.doc,a.result,c.enter FROM candidates c
+      JOIN archive a USING(uid) {join} WHERE a.dirty=0 ORDER BY c.enter,a.uid""").fetchall()
     for row in cases:
         uid = row["uid"]
         a,r = json.loads(row["doc"]),json.loads(row["result"])

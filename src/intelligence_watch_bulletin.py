@@ -42,6 +42,8 @@ def render(stats, records, today):
     if (finished.date() != today or not stats["ok"] or stats["errors"] or stats["cached"]
             or stats["unprocessed"] or stats["mode"] != "READ_ONLY_LOCAL"):
         raise ValueError("Require fresh complete scan")
+    if "selection" in stats:
+        return selection_report(stats, records, today)
     result = [text(f"{finished:%Y年%m月%d日 %H:%M} JST　未確定の監視候補\n", bold=True)]
     alerts = len(stats.get("alerts", []))
     result.append(text(f"新着 {stats['new_articles']}記事　企業確認 {stats['states'].get('企業確認待ち',0)}件"
@@ -108,6 +110,12 @@ def snapshot(root, today):
         stats = json.loads(db.execute("SELECT report FROM runs ORDER BY started DESC LIMIT 1").fetchone()[0])
         if stats["started"] != json.loads((root/"watch-run.json").read_text("utf8"))["started"]:
             raise RuntimeError("Run changed")
+        if "selection" in stats:
+            rows=db.execute("""SELECT s.*,a.doc,d.detail FROM selection s JOIN archive a USING(uid)
+                LEFT JOIN reading d USING(uid) WHERE a.dirty=0 AND s.day BETWEEN ? AND ?
+                ORDER BY s.score DESC,s.urgent DESC,s.day DESC,s.uid""",
+                (str(min(today.replace(day=1),today-timedelta(days=6))),str(today)))
+            return render(stats,rows,today)
         extra = "d.detail" if "body" in stats else "NULL"
         join = "LEFT JOIN reading d USING(uid)" if "body" in stats else ""
         rows = db.execute(f"""SELECT w.uid, w.project, w.state, w.priority, w.task, a.digest, a.doc, a.result,{extra} AS detail
@@ -187,6 +195,108 @@ def main():
         with (folder/"runs.jsonl").open("a",encoding="utf8") as log:
             log.write(json.dumps(record)+"\n")
         return 0 if record["ok"] else 2
+
+
+
+
+def selection_report(stats,records,today):
+    """The target is one managed paragraph. Bound its size, never the underlying selection."""
+    if stats["selection"]["pending"]:
+        raise ValueError("Selection is incomplete")
+    from collections import Counter
+    rows=list(records)
+    current=[r for r in rows if r["day"]==str(today)]
+    selected=[r for r in rows if r["selected"]]
+    daily=[r for r in current if r["selected"]]
+    meta={r["uid"]:json.loads(r["info"]) for r in rows}
+    notes=stats["selection"].get("notes",{})
+    def rank(row):
+        x=meta[row["uid"]]
+        return (row["uid"] not in notes,not ("focus" in x["headline"] or "R01" in x["paths"]),
+                -row["score"],-row["urgent"],-int(row["day"].replace("-","")),row["uid"])
+    selected.sort(key=rank)
+    # Collapse repeated reports only for the digest. A different day, a different
+    # monetary figure or a different project is a separate entry.
+    clusters={}
+    for row in selected:
+        x=meta[row["uid"]]
+        money=[v for e in x["events"] if e["paragraph"] for v in e["values"]
+               if re.search(r"[$€₹]|ドル|ユーロ|ルピー",v)]
+        key=row["grouping"]
+        if len(x["projects"])==1 and money:
+            key=(row["day"],x["projects"][0]["project"],tuple(sorted(set(money))),x["early"])
+        clusters.setdefault(key,[]).append(row)
+    siblings={r["uid"]:cluster for cluster in clusters.values() for r in cluster}
+    used=set()
+    parts=[]
+    def heading(label):
+        parts.append(text("\n"+label+"\n",bold=True))
+    def show(r):
+        a=json.loads(r["doc"])
+        uid=r["uid"]
+        if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}",uid):
+            return
+        x=meta[uid]
+        title=" ".join(re.sub(r"</?(?:b|strong|em)>","",html.unescape(a["title"]),flags=re.I).split())[:112]
+        if not title:
+            return
+        parts.append(text(f'{r["day"][5:]}　{r["score"]}点　{title}\n',uid))
+        reports=siblings[uid]
+        used.update(v["grouping"] for v in reports)
+        if len(reports)>1:
+            parts.append(text(f'同一報道の可能性　{len(reports)}出典。内訳は全候補に保存。\n'))
+        detail=json.loads(r["detail"] or "{}")
+        if uid in notes or detail.get("checked") and detail.get("note"):
+            parts.append(text("個別検証　"+(notes.get(uid) or detail["note"])[:350]+"\n"))
+        elif x["events"]:
+            facts=[]
+            for e in x["events"]:
+                if e["role"]=="background" or e["shared"] or not e["values"] or not e["paragraph"]:
+                    continue
+                v=" ".join(e["values"][:3])
+                if not facts or e["site"]:
+                    facts.append((e["site"]+" "+v).strip())
+            if facts:
+                parts.append(text("本文の数値候補　"+" ／ ".join(dict.fromkeys(facts))[:210]+"\n"))
+    def section(label,predicate,limit):
+        heading(label)
+        before=len(used)
+        for r in selected:
+            if len(used)-before>=limit or len(parts)>=80:
+                break
+            if r["grouping"] not in used and predicate(r,meta[r["uid"]]):
+                show(r)
+        if len(used)==before:
+            parts.append(text("追加表示なし\n"))
+    parts.append(text(f'{today:%Y年%m月%d日}　監視候補・未確定　公表日基準\n',bold=True))
+    parts.append(text(f'本日 {len(current)}記事　候補 {len(daily)}　旧条件外から {sum(not r["legacy"] for r in daily)}　'
+                      f'要照合 {sum(r["directive"]=="review" for r in daily)}\n'))
+    recent=str(today-timedelta(days=1))
+    section("01　今日の最重要情報",lambda r,x:r["day"]==str(today) and (r["uid"] in notes or x["band"]>=3),5)
+    section("02　重要な続報",lambda r,x:r["day"]>=recent and x["projects"],5)
+    section("03　営業・投資の手掛かり",lambda r,x:r["day"]>=recent and (x["investment"] or "R07" in x["paths"]),5)
+    section("04　リスク・初期兆候",lambda r,x:r["day"]>=recent and ("risk" in x["terms"] or x["early"]),5)
+    section("05　その他の関連情報",lambda r,x:r["day"]==str(today),14)
+    for label,start in (("直近7日",today-timedelta(days=6)),("月初来",today.replace(day=1))):
+        period=[r for r in selected if r["day"]>=str(start)]
+        topics=Counter(k for r in period for k in meta[r["uid"]]["paths"])
+        projects=Counter(k["project"] for r in period for k in meta[r["uid"]]["projects"])
+        heading(f'{label}　候補 {len(period)}記事　続報先候補 {len(projects)}案件')
+        parts.append(text(f'形鋼など重点製品 {topics["R03"]}　設備・操業 {topics["R05"]}　価格・需給等 {topics["R06"]}　資本・提携 {topics["R07"]}（重複あり）\n'))
+        if projects:
+            k,n=projects.most_common(1)[0]
+            if re.fullmatch(r"[0-9a-f-]{32,36}",k):
+                parts.append(text(f'関連報道が多い案件候補　{n}記事\n',k))
+    heading("06　全候補")
+    parts.append(text("監視PCの CompanyIntelligence › watch › daily.html から期間別の全件へ。個別検証、重点見出し・企業、点数、優先区分、公表日、記事ID順。\n"))
+    heading("07　除外・確認待ち")
+    parts.append(text(f'本日保留・対象外 {len(current)-len(daily)}　抽出監査 {stats["selection"]["samples"]}件（全期間）　監視PCの selection.html を参照。\n'))
+    heading("08　本文の取得状況")
+    b=stats["body"]
+    parts.append(text(f'今回の取得 {b["fetched"]}　検索済み累計 {b["searched"]}（部分含む）　待ち {b["pending"]}　失敗 {b["failed"]}　AI精読なし。金額・能力は合算対象外。'))
+    if len(parts)>100:
+        raise ValueError("Block budget exceeded")
+    return parts
 
 
 if __name__ == "__main__":

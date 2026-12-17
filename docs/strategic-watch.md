@@ -21,3 +21,14 @@ Projects.Watch Entities points to the owners. Each line of Watch Anchors is requ
 The default job runs a local batch. An authorized caller may separately pass a screened title map and discover callback to cycle. Never pass unscreened inputs. Budget and request deduplication are enforced by intelligence_budget. The journal retains the analysis as a proposal. New settings re-evaluate the rules. Existing scores should be revalidated if the objective changes.
 
 Only the designated owner may call offer in its critical section after a fresh successful scan and explicit review. Re-read originals before approval. This enqueues a reference, never authorizes automatic confirmation. Use journal.fact only with resolved event and project identifiers. channels separates early signals and unconfirmed records from committed events. capacity requires verified arithmetic, sources and eligible stages. exchange is a read-only projection for future consumers. No publisher or automatic owner handoff is enabled.
+
+## 記事選定と除外監査
+
+09時の読み取り専用処理で watch-owner.json の selection が true かつ本文処理が有効な場合に実行する。従来候補は比較用にも保持し、selection を記事ID別の保存先にする。R01 重点企業、R02 登録・関連企業、R03 重点製品、R04 市場、R05 設備、R06 価格・需給・業績、R07 提携、R08 案件手掛かり、R09 兆候、R10 探索、R11 商流・原料、R12 需要産業。複数一致は順位付けに使う。一般語だけの弱い一致も保持する。設定は WATCH/config の recall（weights、bands、extra）と watch_selection.json。企業、案件、地域、製品を Python に直書きしない。
+
+- 記事の取りこぼし防止を優先。本文未取得、低確度、照合失敗、除外語の出現だけで記事を捨てない。Stop はその企業の監視のみ停止。未設定と区別する。
+- 案件の第1アンカー群に拠点などの固有識別子を置く。見出しは加点。事業主体と根拠の段落を確認し、末尾の背景と主題を分ける。EXACT_MATCH も候補であり、正式な書込権限はない。
+- 従来の同日同見出しは同一性の証明にならない。検証済み同本文だけを表示上まとめ、各出典を保持。掲載上限、AI費用上限と保存を分ける。外部AI、メール、案件更新には接続しない。
+- selection.info に経路・点数内訳・用語・新旧判定・段落・根拠不足と設定版、selection_log に再判定履歴、selection_queue に未処理を記録。記事更新と辞書改版で再評価。selection_sample は媒体群・タイトル文字種・公表月別の抽出と高リスク再検査。抽出確率は random のみ利用する。正解は別途付与。selection.html と期間別HTMLを参照。
+- 新規の除外条件では目的、誤検出例、失う記事IDと件数、重要記事への影響、代案、試験結果を変更記録に残す。旧版候補の差分、除外側の抽査、独立評価、単純な方法との比較を実施。pytest の test_watch_selection.py を含む全試験と保存記事の重要回帰試験に失敗した版は配備しない。判定不能は後で再評価し、承認なしにルールへ自動反映しない。
+- 09時45分は既存の単一掲載ブロックのみ。週・月は日次を含め集計。保留や同点の内訳はローカル表で確認。未処理時は前の掲載を維持。変更を戻す場合はタスク・実行マニフェストと設定を同一版に戻し、既存の業務DBや過去記事を消さない。

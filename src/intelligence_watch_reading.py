@@ -27,7 +27,7 @@ SCALE = {"lakh":100000,"crore":10000000,"million":1000000,"billion":1000000000,
          "万":10000,"億":100000000,"百万":1000000}
 NUMBER = re.compile(
     r"(?<![a-z0-9.,])(?P<money>usd|inr|eur|jpy|rs\.?|[$₹€¥])?\s*"
-    r"(?:(?P<upper>\d{1,3}(?:,\d{3})+|\d+)億(?=[\d,]+万(?:ドル|円|トン)))?"
+    r"(?:(?P<upper>\d{1,3}(?:,\d{3})+|\d+)(?P<big>億(?=[\d,]+万(?:ドル|円|トン))|万(?=\d{1,4}(?:トン|円|ドル))))?"
     r"(?P<n>\d{1,3}(?:,\d{3})+|\d+|one(?= mtpa))(?P<f>\.\d+)?"
     r"(?:\s*(?P<scale>million|billion|crore|lakh|百万|万|億))?"
     r"(?:[\s-]*(?P<unit>metric ton(?:ne)?s?|short tons?|tons?|tonnes?|mtpa|ktpa|tpa|mt|kt|t|mm|%|円|ドル|トン|年)(?![a-z]))?",re.I)
@@ -59,8 +59,8 @@ def quantities(s):
         if cur and unit not in ("","円","ドル"):
             continue
         if m["upper"]:
-            value=Decimal(m["upper"].replace(",",""))*10**8+num*factor
-            factor="億×100000000 + 万×10000"
+            value=Decimal(m["upper"].replace(",",""))*SCALE[m["big"]]+num*factor
+            factor="億×100000000 + 万×10000" if m["big"]=="億" else "万×10000 + 端数"
         else:
             value=num*factor
         yield dict(raw=m[0].strip(),value=str(value),unit=standard,factor=str(factor),offset=m.start())
