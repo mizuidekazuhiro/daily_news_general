@@ -122,6 +122,30 @@ def render(stats, records, today):
     return result
 
 
+def public_summary(root, today):
+    """Only typed counters from the separate publisher job may enter the managed paragraph."""
+    path=root/"public"/"status.json"
+    if not path.exists():
+        return ""
+    try:
+        if path.stat().st_size>64000:
+            raise ValueError("size")
+        info=json.loads(path.read_text("utf8"))["summary"]
+        stamp=datetime.fromtimestamp(info["start"],JST)
+        if not 0<=(today-stamp.date()).days<=1:
+            return "\n公式資料　定期処理の結果が古いため、稼働履歴を確認。"
+        for key in ("documents","linked","questions","changes","waiting","failed","today","week","month"):
+            if type(info[key])!=int or not 0<=info[key]<10**9:
+                raise ValueError("count")
+        return (f'\n公式資料　{stamp:%m/%d %H:%M}時点　本文抽出{info["documents"]}件、'
+                f'調査候補{info["linked"]}件／{info["questions"]}テーマ。取得待ち{info["waiting"]}件、'
+                f'制限・障害{info["failed"]}件。\n資料の本文改訂候補　当日{info["today"]}件・'
+                f'直近7日{info["week"]}件・月初来{info["month"]}件。過去資料の初回収録は除外。'
+                '事業進捗は未確定。監視PCの public › research.html に出典と差分。')
+    except (ValueError,TypeError,KeyError,OverflowError,OSError):
+        return "\n公式資料　集計を確認できません。"
+
+
 def snapshot(root, today):
     with closing(sqlite3.connect((root/"watch.db").as_uri()+"?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
@@ -135,7 +159,13 @@ def snapshot(root, today):
                 AND NOT EXISTS (SELECT 1 FROM selection_queue q WHERE q.uid=s.uid)
                 ORDER BY s.score DESC,s.urgent DESC,s.day DESC,s.uid""",
                 (str(min(today.replace(day=1),today-timedelta(days=6))),str(today)))
-            return render(stats,rows,today)
+            parts=render(stats,rows,today)
+            message=public_summary(root,today)
+            if message:
+                for part in parts:
+                    if part["text"]["content"].startswith("今回の取得 "):
+                        part["text"]["content"]+=message
+            return parts
         extra = "d.detail" if "body" in stats else "NULL"
         join = "LEFT JOIN reading d USING(uid)" if "body" in stats else ""
         rows = db.execute(f"""SELECT w.uid, w.project, w.state, w.priority, w.task, a.digest, a.doc, a.result,{extra} AS detail
