@@ -276,6 +276,8 @@ def summarize(results,previous,fields,plan):
     label="設定確認待ち" if plan["review"] else "候補のみ・未確定"
     if notes and len(plan["groups"])>=3:
         label=" / ".join(dict.fromkeys(notes))
+    elif notes:
+        label="確認資料あり。拠点・法人別の問いを参照"
     if conflict:
         label+="　逆方向の記述あり・時点と対象を要照合"
     delta=f'新規根拠行 {len(unique)}　改訂候補 {len(changed)}' if previous and (unique or changed) else ""

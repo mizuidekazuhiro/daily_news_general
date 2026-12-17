@@ -79,7 +79,7 @@ def capture(db,request,now,limit,slot,trial=None):
     finally:
         db.execute("""UPDATE fills SET finished=?,pending=(SELECT count(*) FROM body_queue),
           missing=(SELECT count(*) FROM archive LEFT JOIN body_store USING(uid) WHERE body_store.uid IS NULL),
-          oldest=(SELECT min(json_extract(a.doc,'$.published')) FROM body_queue JOIN archive a USING(uid)),
+          oldest=(SELECT min(coalesce(nullif(substr(json_extract(a.doc,'$.published'),1,10),''),date(a.received,'+9 hours'))) FROM body_queue JOIN archive a USING(uid)),
           calls=?,err=?,verified=(SELECT count(*) FROM body_store WHERE quality='FULL_TEXT_VERIFIED') WHERE run=?""",
           (time.time(),getattr(request,"calls",0)-calls,err,run))
 
@@ -89,6 +89,9 @@ def summary(db,now,trial):
     end=start+timedelta(days=7)
     days=[]
     last=trial["missing"]
+    pending=trial.get("pending")
+    issues=[]
+    have_runs=db.execute("SELECT 1 FROM sqlite_master WHERE name='runs'").fetchone()
     for i in range(8):
         date=start.date()+timedelta(days=i)
         if date>now.date():
@@ -118,11 +121,31 @@ def summary(db,now,trial):
         complete=[r for r in runs if r["end"]]
         after=complete[-1]['missing'] if complete else None
         incoming=db.execute("SELECT count(*) FROM archive WHERE date(received,'+9 hours')=?",(day,)).fetchone()[0]
+        observed=None
+        if have_runs:
+            rec=db.execute("""SELECT report FROM runs WHERE ok=1 AND json_extract(report,'$.day')=?
+                ORDER BY started DESC LIMIT 1""",(day,)).fetchone()
+            if rec:
+                s=json.loads(rec[0])
+                observed=dict(last=s.get("upstream"),alerts=[v for v in s.get("alerts",[]) if v.startswith("upstream")])
+        after_pending=complete[-1]["pending"] if complete else None
+        new_text=sum(d["new_text"] for d in sources.values())
+        if missing or any(not r["end"] or r["error"] for r in runs):
+            issues.append(day)
         days.append(dict(day=day,attempts=sum(counts.values()),incoming=incoming,quality=counts,sources=sources,
                          missing_slots=missing,runs=runs,net=last-after if after is not None else None,
-                         impact="external job history requires cross-check"))
+                         impact=observed,added_searchable=new_text,
+                         pending_net=pending-after_pending if pending is not None and complete else None,
+                         elapsed=sum(round(x["end"]-x["run"],2) for x in complete),
+                         calls=sum(r["calls"] or 0 for r in runs),
+                         errors=sum(n for q,n in counts.items() if q.startswith("failed:")),
+                         verified_reads=counts.get("FULL_TEXT_VERIFIED",0)))
+        if complete:
+            pending=after_pending
         if after is not None:
             last=after
-    return dict(start=trial['start'],end=end.isoformat(),days=days,usd=0,net=trial['missing']-last,
+    return dict(incomplete_days=issues,added_searchable=sum(d["added_searchable"] for d in days),
+                pending_net=trial["pending"]-pending if trial.get("pending") is not None else None,
+                start=trial['start'],end=end.isoformat(),days=days,usd=0,net=trial['missing']-last,
                 verdict="試験中" if now<end else "実行不足" if not any(d['attempts'] for d in days)
                 else "未取得減少" if last<trial["missing"] else "未取得横ばい・増加")

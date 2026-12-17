@@ -16,6 +16,14 @@ from src.intelligence_queue import exclusive
 JST = timezone(timedelta(hours=9))
 
 
+def publication_url(url):
+    # The block API returns query-space as %20. Preserve literal plus in paths
+    # and percent-encoded plus in parameters. Never normalize manual edits.
+    path, sep, rest = url.partition("?")
+    query, fragment, tail = rest.partition("#")
+    return path + sep + query.replace("+", "%20") + fragment + tail
+
+
 def text(value, uid=None, bold=False):
     body = {"content": value}
     if uid:
@@ -313,7 +321,7 @@ def selection_report(stats,records,today):
         for (label,url),numbers in grouped.items():
             if len(parts)<100:
                 ref=text("\n問"+",".join(numbers)+"　"+label)
-                ref["text"]["link"]={"url":url}
+                ref["text"]["link"]={"url":publication_url(url)}
                 parts.append(ref)
         for number,uid in p.get("links",[]):
             if len(parts)<100 and re.fullmatch("[a-f0-9-]{32,36}",uid):

@@ -80,3 +80,11 @@ def test_caps_and_recovery(db):
     assert all(available(db,t,k)==0 for k in SLOTS)
     assert available(db,t+timedelta(days=1),"09:00")==96
     assert summary(db,t,trial)['days'][0]['quality']['interrupted']==1
+
+
+def test_published_link_roundtrip():
+    from src.intelligence_watch_bulletin import publication_url
+    link="https://example.org/a+b?q=x+y%2Bz#s+v"
+    assert publication_url(link)=="https://example.org/a+b?q=x%20y%2Bz#s+v"
+    assert publication_url(publication_url(link))==publication_url(link)
+    assert publication_url("https://example.org/x+y")=="https://example.org/x+y"

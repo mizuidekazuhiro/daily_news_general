@@ -45,7 +45,10 @@ class ReadOnly:
                 return res.json()
             if res.status_code != 429 and res.status_code < 500:
                 raise RuntimeError("Read failed " + str(res.status_code))
-            time.sleep(min(60, max(1, int(res.headers.get("Retry-After", 2**attempt)))))
+            delay=max(1,int(res.headers.get("Retry-After", 2**attempt)))
+            if delay>60:
+                raise RuntimeError("Retry deferred to next run")
+            time.sleep(delay)
         raise RuntimeError("Source unavailable")
 
 
