@@ -1,0 +1,56 @@
+from datetime import date, timedelta
+from src.intelligence_watch_brief import change_kind,indicators,picks,periods
+from src.intelligence_watch_ops import gaps
+from src.intelligence_watch_specifications import extract_specs
+
+def test_migration_and_repost_not_progress():
+    day=date(2031,1,1)
+    claim=dict(metric="稼働率",numbers=["40%"],events=[],contrary=False,
+               quote="速報を訂正",sources=[dict(published="2030-12-31")])
+    data=dict(claims={"1":claim},signal="s",review={})
+    prior=dict(token="t",signal="r",claims=[])
+    assert change_kind(prior,data,"t",day)[0]=="変化なし"
+    prior.update(indicators=indicators(data))
+    assert change_kind(prior,data,"t",day)[0]=="根拠追加"
+    claim["numbers"]=["20%"]
+    assert change_kind(prior,data,"t",day)[0]=="訂正候補"
+    assert change_kind(prior,data,"t",day+timedelta(days=3))[0]=="過去事実の新規確認"
+    assert change_kind(prior,data,"u",day)[0]=="再確認"
+
+def test_empty_and_calendar():
+    assert picks([])==([],[])
+    assert periods([],date(2030,2,1))==[]
+    for pause in (3,7):
+        first=date(2030,1,29)
+        day=first+timedelta(days=pause+1)
+        assert len(gaps(first,day,{}))==pause
+        assert not gaps(first,first,{})
+
+def test_table_no_cross_column_or_missing_box():
+    units=[dict(text="Capacity | 5 MTPA | 1 MTPA",page=7,row=1,kind="row",
+                cells=["Capacity","5 MTPA","1 MTPA"],headers=["site","Rio","Nara"],
+                cell_boxes=[[0,0,3,4],[3,0,6,4],[6,0,9,4]])]
+    def run():
+        return [r for r in extract_specs(units,company="Aster",site="Nara",other_sites=["Rio"],issuer="Aster")
+                if r["scope"]=="table_review"]
+    assert run()[0]["capacity"]==["1 MTPA"]
+    units[0]["cell_boxes"][2]=None
+    assert not run()
+
+
+def test_goal_does_not_become_operating_capacity():
+    from src.intelligence_watch_insights import rank
+    from src.intelligence_watch_brief import reason,headline
+    day=date(2030,5,3)
+    record=("a"*32,str(day),"g",93,"{}",str(day),"新工場の生産能力を年間30万トンに増強した。",
+            "a","b","設備増強を計画。来年の立ち上げを目指す。")
+    row=rank([record],day,None,{}, {})[0]
+    assert "要照合" in headline(row) and "保留" in reason(row)
+    assert picks([row])[0]
+    assert not picks([dict(row,news=False)])[0]
+
+def test_reversals_not_buried():
+    row=dict(uid="x",group="z",key="1",news=True,label="当日公表",score=1,owners=[],
+             topic=[],project=False,deal=False,discovery=False,risk=False,weights={},title="新規設備を延期")
+    assert picks([row])[0]==[row]
+    assert not picks([dict(row,label="過去資料")])[0]

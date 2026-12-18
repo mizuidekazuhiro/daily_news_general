@@ -24,6 +24,7 @@ class ReadOnly:
         self.session = requests.Session()
         self.session.headers.update({"Authorization": "Bearer " + credential, "Notion-Version": "2025-09-03"})
         self.calls = 0
+        self.limited = 0
 
     def __call__(self, path, data):
         if not re.fullmatch(r"(?:data_sources/[a-f0-9-]+(?:/query)?|pages/[a-f0-9-]+/properties/[^/]+|blocks/[a-f0-9-]{32,36}/children(?:\?start_cursor=[A-Za-z0-9_-]+)?)", path):
@@ -43,6 +44,7 @@ class ReadOnly:
                 continue
             if res.status_code == 200:
                 return res.json()
+            self.limited+=int(res.status_code==429)
             if res.status_code != 429 and res.status_code < 500:
                 raise RuntimeError("Read failed " + str(res.status_code))
             delay=max(1,int(res.headers.get("Retry-After", 2**attempt)))

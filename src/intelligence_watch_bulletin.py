@@ -235,16 +235,28 @@ def main():
         return result.json()
     with exclusive(folder):
         now = datetime.now(JST)
-        record = {"time":now.isoformat(), "ok":False}
+        from src.intelligence_watch_ops import observe,finish
+        record = {"time":now.isoformat(), "ok":False,"sha":conf["release"]}
         try:
             parts = snapshot(root, now.date())
+            try:
+                note=observe(root,now,conf["release"])
+                if len(parts)<100:
+                    parts.append(text(note))
+            except Exception as exc:
+                record["monitor"]=type(exc).__name__
             record["changed"] = sync(folder/"status.json", conf, parts, request, request)
             if conf.get("digest_enabled"):
                 from src.intelligence_watch_digest import publish
                 record["digest"]=publish(root,token,now)
-            record["ok"] = True
+            record["ok"] = not record.get("digest",{}).get("errors")
         except Exception as exc:
             record["error"] = type(exc).__name__
+        try:
+            finish(root,now,conf["release"],record)
+        except Exception as exc:
+            record["maintenance"]=type(exc).__name__
+        record["elapsed"]=(datetime.now(JST)-now).total_seconds()
         with (folder/"runs.jsonl").open("a",encoding="utf8") as log:
             log.write(json.dumps(record)+"\n")
         return 0 if record["ok"] else 2
@@ -341,7 +353,7 @@ def selection_report(stats,records,today):
         topics=Counter(k for r in period for k in meta[r["uid"]]["paths"])
         projects=Counter(k["project"] for r in period for k in meta[r["uid"]]["projects"])
         heading(f'{label}　候補 {len(period)}記事　続報先候補 {len(projects)}案件')
-        parts.append(text(f'形鋼など重点製品 {topics["R03"]}　設備・操業 {topics["R05"]}　価格・需給等 {topics["R06"]}　資本・提携 {topics["R07"]}（重複あり）\n'))
+        parts.append(text(f'重点製品 {topics["R03"]}　設備・操業 {topics["R05"]}　価格・需給等 {topics["R06"]}　資本・提携 {topics["R07"]}（重複あり）\n'))
         if projects:
             k,n=projects.most_common(1)[0]
             if re.fullmatch(r"[0-9a-f-]{32,36}",k):

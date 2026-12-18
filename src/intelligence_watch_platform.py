@@ -68,7 +68,7 @@ def batch(db,now,limit):
       WHEN s.urgent THEN 'B'
       WHEN g.uid IS NOT NULL THEN 'G' ELSE 'D' END lane,
       CASE WHEN instr(s.info,'"R01"') THEN 'priority'
-           WHEN p.rank>0 THEN 'question' ELSE 'standard' END queue_kind
+           WHEN p.rank>0 THEN 'question' ELSE 'standard' END queue_kind,q.entered
       FROM body_queue q JOIN archive a USING(uid) LEFT JOIN selection s USING(uid)
       LEFT JOIN rq_priority p USING(uid) LEFT JOIN selection_refs r USING(uid) LEFT JOIN (SELECT DISTINCT uid FROM selection_sample) g USING(uid)
       WHERE q.attempts<3 AND q.due<=? AND a.origin IN ('general','nikkei')
@@ -78,12 +78,20 @@ def batch(db,now,limit):
         ELSE 0 END,q.entered,s.selected DESC,s.score DESC,a.received DESC,q.uid""",
       ((now.date()-timedelta(days=1)).isoformat(),now.timestamp(),now.date().isoformat()))
     focus={k:deque() for k in ("priority","question","standard")}
-    for uid,attempt,lane,kind in rows:
+    oldest={}
+    for uid,attempt,lane,kind,entered in rows:
+        if entered<now.timestamp()-7*86400 and (lane not in oldest or entered<oldest[lane][0]):
+            oldest[lane]=(entered,uid,attempt)
         (focus[kind] if lane=="B" else lanes[lane]).append((uid,attempt))
     while any(focus.values()):
         for q in focus.values():
             if q:
                 lanes["B"].append(q.popleft())
+    # The longest overdue item in each non-empty lane gets a turn even
+    # when a higher-scoring topic is continually replenished.
+    for lane,(_,uid,tries) in oldest.items():
+        lanes[lane].remove((uid,tries))
+        lanes[lane].appendleft((uid,tries))
     sizes={k:len(v) for k,v in lanes.items()}
     order="ACDBAEGFABAC"
     offset=int(now.timestamp()//86400)%len(order)

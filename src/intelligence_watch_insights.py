@@ -80,7 +80,7 @@ def paired(title,day):
 
 def window(db,day,previous,months=1):
     cutoff=day.replace(day=1)
-    start=min(cutoff,day-timedelta(days=7),date.fromisoformat(previous) if previous else day)
+    start=min((cutoff-timedelta(days=1)).replace(day=1),day-timedelta(days=7),date.fromisoformat(previous) if previous else day)
     return db.execute("""SELECT s.uid,s.day,s.grouping,s.score,s.info,a.received,
         json_extract(a.doc,'$.title'),a.digest,b.hash,json_extract(a.doc,'$.text')
         FROM selection s JOIN archive a USING(uid) LEFT JOIN body_store b ON b.uid=a.uid AND b.edited IS json_extract(a.doc,'$.edited')
@@ -150,9 +150,14 @@ def rank(records,day,previous,known,associated):
             amount=int(Decimal(usd[1])*1000000)
         quota=re.search(r"(\d+(?:\.\d+)?) million tonnes of duty.free access",lead,re.I)
         if quota and "quota" in title.lower():
-            reason=f"報道の無税枠{Decimal(quota[1])*100:,}万トンが対象品種に配分されるか、残枠と枠外税率を照合"
-        rows.append(dict(uid=uid,key=key,group=group or uid,news=new,label=label,score=sum(weights.values()),
-                         weights=weights,amount=amount,owners=sorted(info.get("entities",[])),topic=sorted(tag),day=pub,title=title,action=reason,
+            reason=f"報道の無税枠{format((Decimal(quota[1])*100).normalize(),'f')}万トンが対象品種に配分されるか、残枠と枠外税率を照合"
+        # Headlines sometimes present a target as commissioned capacity.
+        tentative=bool(re.search("増強した|稼働した|完成した",title) and
+                       re.search("目指|予定|計画|計画中|を見込",lead))
+        if tentative:
+            reason="見出しは完了形、本文は目標。実生産・出荷実績が出るまで供給増の計算を保留"
+        rows.append(dict(uid=uid,key=key,tentative=tentative,group=group or uid,news=new,label=label,score=sum(weights.values()),
+                         weights=weights,amount=amount,site=place[1] if place else None,owners=sorted(info.get("entities",[])),topic=sorted(tag),day=pub,title=title,action=reason,
                          risk="risk"in flags,deal=info.get("investment"),project=project,
                          discovery=discovery))
     rows.sort(key=lambda r:(-r["score"],r['uid']))
@@ -167,6 +172,7 @@ def unique(rows):
         if row.get("amount") and row["day"]:
             linked=next((g for g in investments[row["amount"]] if
                          set(keep[g]["owners"]).intersection(row["owners"]) and
+                         (not row.get("site") or not keep[g].get("site") or row["site"]==keep[g]["site"]) and
                          abs((date.fromisoformat(keep[g]["day"])-date.fromisoformat(row["day"])).days)<=1),None)
             if linked:
                 group=linked
@@ -222,10 +228,10 @@ def classify_evidence(plan,hits,docs):
                 if not cue or re.search(r"未確認|未定|していない|見通しに過ぎ|可能性|\b(?:not|may|could|might|no|if)\b",s):
                     continue
                 facts=stages(s)
-                nums=re.findall(r"\d+(?:[.,]\d+)*\s*(?:万トン|トン|億円|万円|円|mtpa|million (?:metric )?ton(?:ne)?s?|%|万t|件|台|千t)",s)
+                nums=re.findall(r"\d+(?:[.,]\d+)*\s*(?:万トン|トン|億円|万円|円|mtpa|million (?:metric )?ton(?:ne)?s?|%|万t|件|台|隻|千t)",s)
                 if not nums and not set(facts)&{"延期","中止・撤回","発注","受注","着工","土木工事","商業稼働","投資決定","起工式"}:
                     continue
-                if intent in ("供給余力","需要動向","取引機会","価格転嫁","貿易量") and not re.search(
+                if intent in ("供給余力","需要動向","取引機会","価格転嫁","貿易量","物流実績") and not re.search(
                         r"(?:同期|前年比|前月|前週|前年|増加|減少|比|year.on.year|month.on.month|increas|decreas|[％%])",s):
                     continue
                 if intent=="協業" and not re.search("合弁事業|提携契約|協業契約|joint venture agreement",s):

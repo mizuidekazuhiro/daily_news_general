@@ -487,6 +487,7 @@ def main():
     stats = dict(mode=MODE,started=started,day=now.date().isoformat(),errors=[],alerts=[],sources={},
                  added=0,evaluated=Counter(),openai=0,usd=0,upstream={},health=owner.get("health",{}),
                  sha=owner["sha"])
+    client.release=owner["sha"]
     with exclusive(root), closing(Inbox(root/"watch.db")) as q:
         db = connect(q)
         import sys
@@ -495,6 +496,9 @@ def main():
             if not owner.get("backfill_enabled") or not owner.get("platform") or not 12<=now.hour<20:
                 raise RuntimeError("Backfill disabled or outside window")
             trial=owner["trial"]
+            if now>=datetime.fromisoformat(trial["start"])+timedelta(days=7):
+                atomic(root/"trial-summary.json",encode(summary(db,now,trial)))
+                return 0
             result=capture(db,client,now,120,window(now,trial),trial)
             atomic(root/"trial-summary.json",encode(summary(db,now,trial)))
             atomic(root/"backfill.json",encode(result))

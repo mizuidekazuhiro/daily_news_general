@@ -246,6 +246,12 @@ def receive(db,fetcher,row,p):
     now=max(time.time(),(last or 0)+0.000001)
     url=row['url']
     headers={k:row[v] for k,v in (("If-None-Match","etag"),("If-Modified-Since","modified")) if row[v]}
+    # A parser upgrade needs one fresh pass over each index, even on a 304.
+    db.execute("CREATE TABLE IF NOT EXISTS index_parser(id TEXT PRIMARY KEY,version INTEGER)")
+    refresh=not document(p,url) and not db.execute(
+        "SELECT 1 FROM index_parser WHERE id=? AND version=2",(uid,)).fetchone()
+    if refresh:
+        headers={}
     status="FAILED"
     n=code=None
     before=fetcher.calls
@@ -266,7 +272,7 @@ def receive(db,fetcher,row,p):
             raw=sha(data)
             status="SAME_BYTES"
             with db:
-                if raw!=row['raw']:
+                if raw!=row['raw'] or refresh:
                     status="NEW" if not row["raw"] else "CHANGED"
                     if document(p,url):
                         doc=extract(data,h.get("Content-Type",""),url)
@@ -289,6 +295,7 @@ def receive(db,fetcher,row,p):
                             raise ValueError("layout")
                         for child,kind in links.items():
                             enqueue(db,p,child,kind,now,uid)
+                        db.execute("INSERT OR REPLACE INTO index_parser VALUES(?,2)",(uid,))
                         revision=sha(pack(links))
                         if revision==row["revision"]:
                             status="SAME_INDEX"
@@ -372,6 +379,7 @@ def cycle(db,path,rules,fetcher,deadline,until=None):
             elif state in ("INACTIVE","REVIEW_REQUIRED") and not db.execute(
                     "SELECT error FROM source WHERE id=?",(uid,)).fetchone()[0]:
                 db.execute("UPDATE source SET state='VERIFIED' WHERE id=?",(uid,))
+    prepared=time.monotonic()
     attempts=collections.Counter()
     while time.monotonic()<deadline and fetcher.calls<fetcher.maximum:
         count=0
@@ -393,11 +401,12 @@ def cycle(db,path,rules,fetcher,deadline,until=None):
             break
     if until is not None and not attempts and time.monotonic()>=deadline:
         raise Deferred("collection_pending")
+    fetched=time.monotonic()
     sig=evaluate(db,config,until)
     if until is not None and time.monotonic()>=until:
         raise Deferred("report_pending")
     result=dict(start=start,seconds=round(time.time()-start,2),cpu=round(time.process_time()-cpu,2),
-        attempts=attempts,calls=fetcher.calls,config=sig,watch=report["version"],watch_day=report["day"],
+        collection_s=round(fetched-prepared,3),evaluation_s=round(time.monotonic()-fetched,3),attempts=attempts,calls=fetcher.calls,config=sig,watch=report["version"],watch_day=report["day"],
         states=dict(db.execute("SELECT state,count(*) FROM source GROUP BY state")),
         questions=len(config[1]),usd=0,notion=0,version=VERSION)
     with db:
@@ -493,6 +502,7 @@ def main():
                 checkpoint(folder,launch,str(exc))
                 raise
             checkpoint(folder,launch,"reporting")
+            result["sha"]=Path(__file__).resolve().parents[1].name
             brief=describe(db,result)
             from src.intelligence_watch_public_report import report_html
             report=folder/"research.next"

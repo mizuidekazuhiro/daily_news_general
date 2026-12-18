@@ -16,6 +16,10 @@ def install(db):
     CREATE TABLE IF NOT EXISTS fills(run REAL PRIMARY KEY,day TEXT,slot TEXT,finished REAL,
         pending INTEGER,missing INTEGER,oldest TEXT,calls INTEGER,err TEXT,verified INTEGER);
     """)
+    columns={r[1] for r in db.execute("PRAGMA table_info(fills)")}
+    for name,kind in (("cpu","REAL"),("rate_limited","INTEGER"),("sha","TEXT")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE fills ADD COLUMN {name} {kind}")
     # Import only trustworthy pre-migration receipts.
     db.execute("""INSERT OR IGNORE INTO allowance(day,uid,slot,run,lane,quality)
         SELECT date(started,'unixepoch','+9 hours'),uid,'09:00',started,lane,outcome FROM platform_batch""")
@@ -55,6 +59,8 @@ def capture(db,request,now,limit,slot,trial=None):
         limit=min(limit,36)  # initial manual canary
     ordered,lanes=batch(db,now,limit)
     run=time.time()
+    cpu=time.process_time()
+    limited=getattr(request,"limited",0)
     db.execute("INSERT INTO fills(run,day,slot) VALUES(?,?,?)",(run,day,slot))
     calls=getattr(request,"calls",0)
     def reserve(uid,lane):
@@ -77,6 +83,9 @@ def capture(db,request,now,limit,slot,trial=None):
         err=type(exc).__name__
         raise
     finally:
+        db.execute("UPDATE fills SET cpu=?,rate_limited=?,sha=? WHERE run=?",
+                   (time.process_time()-cpu,getattr(request,"limited",0)-limited,
+                    getattr(request,"release",None),run))
         db.execute("""UPDATE fills SET finished=?,pending=(SELECT count(*) FROM body_queue),
           missing=(SELECT count(*) FROM archive LEFT JOIN body_store USING(uid) WHERE body_store.uid IS NULL),
           oldest=(SELECT min(coalesce(nullif(substr(json_extract(a.doc,'$.published'),1,10),''),date(a.received,'+9 hours'))) FROM body_queue JOIN archive a USING(uid)),
@@ -91,6 +100,7 @@ def summary(db,now,trial):
     last=trial["missing"]
     pending=trial.get("pending")
     issues=[]
+    metrics=any(r[1]=="rate_limited" for r in db.execute("PRAGMA table_info(fills)"))
     have_runs=db.execute("SELECT 1 FROM sqlite_master WHERE name='runs'").fetchone()
     for i in range(8):
         date=start.date()+timedelta(days=i)
@@ -121,6 +131,12 @@ def summary(db,now,trial):
         complete=[r for r in runs if r["end"]]
         after=complete[-1]['missing'] if complete else None
         incoming=db.execute("SELECT count(*) FROM archive WHERE date(received,'+9 hours')=?",(day,)).fetchone()[0]
+        # Trial runs span two partial calendar days. Keep full-day intake separate.
+        inflow=db.execute("""SELECT count(*) FROM archive WHERE date(received,'+9 hours')=?
+            AND julianday(received)>=julianday(?) AND julianday(received)<julianday(?)""",
+            (day,start.isoformat(),end.isoformat())).fetchone()[0]
+        cpu,limited,old=db.execute("""SELECT sum(cpu),sum(rate_limited),sum(cpu IS NULL)
+             FROM fills WHERE day=? AND run>=? AND run<?""",(day,start.timestamp(),end.timestamp())).fetchone() if metrics else (None,None,len(runs))
         observed=None
         if have_runs:
             rec=db.execute("""SELECT report FROM runs WHERE ok=1 AND json_extract(report,'$.day')=?
@@ -132,7 +148,9 @@ def summary(db,now,trial):
         new_text=sum(d["new_text"] for d in sources.values())
         if missing or any(not r["end"] or r["error"] for r in runs):
             issues.append(day)
-        days.append(dict(day=day,attempts=sum(counts.values()),incoming=incoming,quality=counts,sources=sources,
+        days.append(dict(day=day,attempts=sum(counts.values()),incoming=incoming,quality=counts,sources=sources,trial_inflow=inflow,
+                         measured_cpu=cpu,measured_429=limited,runs_without_metrics=old,
+                         rechecks=sum(x["recheck"] for x in sources.values()),
                          missing_slots=missing,runs=runs,net=last-after if after is not None else None,
                          impact=observed,added_searchable=new_text,
                          pending_net=pending-after_pending if pending is not None and complete else None,

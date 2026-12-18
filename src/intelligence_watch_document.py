@@ -182,6 +182,7 @@ def _page(page, number):
             if any(row):
                 units.append(dict(text=" | ".join(row), cells=row, headers=cells[0],
                                   section="table "+str(len(grids)), page=number, column=0,
+                                  row=i,cell_boxes=[list(cell) if cell else None for cell in grid.rows[i].cells],
                                   kind="row", bbox=list(grid.rows[i].bbox)))
     lines = []
     for chars, text in _lines(page):

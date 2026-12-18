@@ -88,6 +88,27 @@ def _stage(s):
     return "unknown"
 
 
+def table_candidates(units,place,other,rivals):
+    """Column-aligned proposals only. Never promote OCR or inferred spanning cells."""
+    for index,u in enumerate(units):
+        cells=u.get("cells") or []
+        headers=u.get("headers") or []
+        boxes=u.get("cell_boxes") or []
+        if not u.get("row") or not len(headers)==len(cells)==len(boxes) or len(cells)<2:
+            continue
+        hits=[i for i,h in enumerate(headers) if place.search(h)]
+        if len(hits)!=1 or hits[0]==0 or not cells[0]:
+            continue
+        k=hits[0]
+        if not boxes[k] or any(p.search(headers[k]+" "+cells[k]+" "+cells[0]) for p in (other,rivals)):
+            continue
+        if not re.search("capacity|能力",cells[0],re.I) or not _CAP.fullmatch(_norm(cells[k])):
+            continue
+        yield dict(scope="table_review",start=index,end=index,witness=index,page=u.get("page"),
+                   column=k,row=u["row"],box=boxes[k],header=headers[k],metric=cells[0],
+                   capacity=[cells[k]],stage="review",schedule=[],products=[],dimensions=[],maker=None)
+
+
 def extract_specs(units, *, company, site, aliases=(), other_sites=(), competitors=(),
                   issuer="", role="operator", makers=(), products=()):
     """Yield local evidence indexed by unit positions; no cross-document joins.
@@ -108,7 +129,7 @@ def extract_specs(units, *, company, site, aliases=(), other_sites=(), competito
         + r"(?![a-z])", re.I))
         for term in products if term and term.strip()]
     by_owner = role == "operator" and _norm(issuer).casefold() in names
-    result = []
+    result = list(table_candidates(units,place,other,rivals)) if by_owner else []
     preceding = None
     for block in _blocks(units):
         start, head, (page,col) = block[0]

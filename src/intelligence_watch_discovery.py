@@ -143,6 +143,20 @@ def listing(data,url):
                     yield e.get("href") or e.get("url") or e.text or "", "XML", True
             return
         soup=BeautifulSoup(data,"html.parser")
+        # Some listings hydrate their links from JSON. Read text only, never execute script.
+        parent_path=uri.urlsplit(url).path.rstrip("/")
+        leaf=parent_path.split("/")[-1]
+        if len(leaf)>=3:
+            pattern=re.compile(r'"(?:url|href)"\s*:\s*"(/(?:[a-z]{2}/)?'+re.escape(leaf)+r'/[a-z0-9_-]{5,180}/?)"',re.I)
+            for tag in soup.find_all("script"):
+                if tag.get("src"):
+                    continue
+                for ref in pattern.findall((tag.string or "").replace(chr(92)+'"','"')):
+                    # Relative CMS paths inherit this listing's language and parent.
+                    if ref.startswith("/"+leaf+"/"):
+                        ref=parent_path+ref[len(leaf)+1:]
+                    if ref.startswith(parent_path+"/"):
+                        yield ref.rstrip("/")+"/","embedded link",False
         for a in soup.select("a[href],link[rel~=next],link[type*=rss],link[type*=atom],iframe[src],object[data]"):
             label=a.get_text(" ",strip=True) or a.get("title","")
             yield a.get("href") or a.get("src") or a.get("data") or "",label,("next" in a.get("rel",[]))
