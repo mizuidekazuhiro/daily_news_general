@@ -148,3 +148,12 @@ def test_wrong_stage():
     response=dict(status="completed",output=[dict(content=[dict(type="output_text",text=json.dumps(v))])])
     with pytest.raises(ValueError,match="stage"):
         parse(response,{},"The company has today taken full control of the facility.")
+
+def test_no_regulatory_loss_and_quota():
+    from src.intelligence_watch_tag_review import allowance
+    r=review('abc','当局、競争法違反で制裁金を決定','',{'Country':['EU']},[],[],False)
+    assert r['candidate'] and r["events"]==["規制・法務"]
+    d="2026-12-30"
+    cache={str(i):{"checked":d} for i in range(12)}
+    assert allowance(cache,d)==0
+    assert allowance(cache,"2026-12-31")==12

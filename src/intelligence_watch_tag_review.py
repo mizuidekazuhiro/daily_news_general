@@ -185,8 +185,13 @@ def norm(t):
 
 
 def classify(text):
+    flags=[]
+    if re.search(r"制裁金|課徴金|行政処分|(?:regulatory|antitrust) fine\b",text,re.I):
+        flags.append("規制・法務")
+    if "再開発" in text:
+        flags.append("開発計画")
     text=re.sub("再開発|制裁金|完成車"," ",text)
-    return [k for k,p in PATTERN.items() if p.search(text)]
+    return flags+[k for k,p in PATTERN.items() if p.search(text)]
 
 
 def informative(name):
@@ -319,7 +324,8 @@ def reread(rows,cache,cap,once):
             linked=[]
             raw,partial=document(children(api,uid),r['origin'],linked)
             state,text=quality(raw,{},partial,held=partition(raw,linked=linked))
-            cache[uid]=dict(edited=r["edited"],quality=state,text=text if state not in ('PAYWALL','EMPTY','BOILERPLATE') else '')
+            cache[uid]=dict(edited=r["edited"],quality=state,checked=datetime.now(JST).date().isoformat(),
+                            text=text if state not in ('PAYWALL','EMPTY','BOILERPLATE') else '')
         except (ValueError,RuntimeError,requests.RequestException):
             if api.limited:break
             continue
@@ -506,7 +512,10 @@ def highlights(rows,day):
     # Limit only presentation. Reserve room for candidates retrieved by tags alone.
     cutoff=str(date.fromisoformat(day)-timedelta(days=2))
     recent=[r for r in rows if eligible(r) and not r['selected'] and cutoff<=r['received']<=day and r['title']]
-    sources=[[r for r in recent if r['without']==flag] for flag in (True,False)]
+    def priority(r):
+        # Substantive signals ahead of uncertainty alone or purely numeric mentions.
+        return (not bool(set(r['events']+r['body_events'])-{'要確認'}),-r['rank'],r['uid'])
+    sources=[sorted([r for r in recent if r['without']==flag],key=priority) for flag in (True,False)]
     shown=[]
     seen=set()
     for i in range(len(recent)):
@@ -534,7 +543,8 @@ def report(rows,day,articles,checks,notes,problems):
     for r in shown:
         topic="・".join((r['events'] or r['body_events'])[:2]) or "タグから抽出"
         level="本文あり" if r['body'] else "抜粋あり" if r['coverage']=="preview" else "見出しのみ"
-        runs.extend([rich("\n"+r["received"]+" 保存　"+topic+" ｜ "+level+"\n",color="gray"),
+        hint="　タグ経由" if not r["without"] else ""
+        runs.extend([rich("\n"+r["received"]+" 保存　"+topic+" ｜ "+level+hint+"\n",color="gray"),
                      rich(r["title"][:130]+"\n",url(r["uid"]),bold=True)])
     runs.append(rich("\nタグには誤分類もあります。候補は原文と照合するまで未確定です。",color="gray"))
     if problems:
@@ -612,6 +622,10 @@ def publish(api,parent,desired,path):
     return dict(page=state["id"],hash=wanted,patched=changed)
 
 
+def allowance(cache,day):
+    return max(0,12-sum(v.get("checked")==day for v in cache.values()))
+
+
 def execute(cfg):
     from src.intelligence_watch_digest import Client
     start=read(WATCH/"watch-run.json")
@@ -627,7 +641,14 @@ def execute(cfg):
     fields_by_id=labels.rows()
     rows=evaluate(fields_by_id,cache,set(ids))
     before=len(cache)
-    calls=reread(rows,cache,12,False)
+    slot=AREA/"read-slot.json"
+    prior=read(slot) if slot.exists() else {}
+    today=datetime.now(JST).date().isoformat()
+    cap=0 if prior.get("day")==today else allowance(cache,today)
+    calls=0
+    if cap and start["day"]==today:
+        store(slot,dict(day=today,maximum=cap))
+        calls=reread(rows,cache,cap,False)
     if before!=len(cache) or calls:
         store(cache_path,cache)
         del rows
