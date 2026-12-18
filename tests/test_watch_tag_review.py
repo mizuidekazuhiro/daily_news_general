@@ -129,3 +129,22 @@ def test_publish(tmp_path):
     api.first.update(block(rich('人が編集')))
     with pytest.raises(RuntimeError):publish(api,master,one,pointer)
     assert api.changes==1
+
+def test_coalesced_runs_and_style_protection():
+    from src.intelligence_watch_digest import rich,block
+    from src.intelligence_watch_tag_review import fingerprint,classify
+    assert fingerprint(block(rich("A"),rich("B")))==fingerprint(block(rich("AB")))
+    assert fingerprint(block(rich("AB",bold=True)))!=fingerprint(block(rich("AB")))
+    assert "供給変化" not in classify("再開発で販売が増加")
+    assert "供給変化" in classify("工場で操業再開")
+    assert "設備・操業" not in classify("完成車のみ")
+    assert "通商・政策" not in classify("制裁金")
+
+
+def test_wrong_stage():
+    from src.intelligence_watch_tag_review import parse
+    import json
+    v=dict(quote="taken full control",stage="決定",finding="支配権を取得",uncertainty="金額",next_check="契約")
+    response=dict(status="completed",output=[dict(content=[dict(type="output_text",text=json.dumps(v))])])
+    with pytest.raises(ValueError,match="stage"):
+        parse(response,{},"The company has today taken full control of the facility.")
