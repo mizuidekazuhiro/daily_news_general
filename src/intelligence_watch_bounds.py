@@ -7,7 +7,7 @@ import hashlib
 import re
 import unicodedata
 
-VERSION = 3
+VERSION = 4
 RELATED = re.compile(
     r"^(?:関連記事(?:一覧)?|あわせて読みたい|こちらも(?:どうぞ|おすすめ)|おすすめ(?:記事)?|"
     r"新着記事|人気記事|アクセスランキング|もっと読む|関連ニュース|こちらも読む|"
@@ -40,10 +40,33 @@ def edges(raw):
             yield fingerprint(s)
 
 
+def service_cards(rows):
+    """Linked service menus flattened into adjacent caption / blurb pairs."""
+    groups=[]
+    for i in range(0,min(12,len(rows)-1)):
+        title,copy=rows[i][1],rows[i+1][1]
+        if len(title)>55 or END.search(title) or STRUCTURED.search(title):
+            continue
+        if not 28<=len(copy)<=350 or STRUCTURED.search(copy) or re.search(r"\d|[$€£¥]",title+copy):
+            continue
+        if re.search(r"\b(?:marketplace|listings|events?|conferences?|videos?|webinars?|newsletters?|membership)\b",title,re.I) and re.search(
+                r"\b(?:access to (?:our |the )?listings|networking opportunities|can be watched|join our|register now|subscribe to|sign up for)\b",copy,re.I):
+            groups.append(i)
+    if not any(2<=b-a<=4 for a,b in zip(groups,groups[1:])):
+        return {}
+    held={rows[j][0]:"service_card" for i in groups if any(2<=abs(i-k)<=4 for k in groups) for j in (i,i+1)}
+    # Dated section links sometimes follow the story. Preserve table cells with values.
+    for i,text in reversed(rows):
+        if not re.fullmatch(r"\d{1,2}\s+[A-Za-z]{3}\s*\|\s*[A-Za-z &/-]{3,50}",text):
+            break
+        held[i]="dated_link"
+    return held
+
+
 def partition(raw, linked=(), repeated=()):
     """Quarantine likely recommendations. Keep tables, lists and resumed prose."""
     rows = [(i,s.strip()) for i,s in enumerate(raw.splitlines()) if s.strip()]
-    held = {}
+    held = service_cards(rows)
     linked, repeated = set(linked),set(repeated)
     if card_wall(raw):
         return {i:'missing_body' for i,s in rows}
@@ -61,6 +84,8 @@ def partition(raw, linked=(), repeated=()):
         group.clear()
 
     for pos,(i,s) in enumerate(rows):
+        if i in held:
+            continue
         if re.search(r"^(?:\(?you can now subscribe to|subscribe to (?:our|the|.{1,45} and read)|"
                      r"join our .{1,30} channel|.{0,360}subscribe to our .{1,25} feeds?\b)",s,re.I):
             held[i] = "subscription"

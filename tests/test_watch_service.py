@@ -71,3 +71,12 @@ def test_metadata_refresh_does_not_destroy_body_index():
     store(db,a,"本文後半には海底ケーブルがある。",{})
     upsert(db,dict(a,processed=True))
     assert db.execute("select count(*) from watch_search where watch_search match '海底ケーブル'").fetchone()[0]==1
+
+
+def test_adjacent_service_menus_do_not_hide_real_event_or_statistical_table():
+    from src.intelligence_watch_bounds import partition
+    intro="Events\nOur conferences offer networking opportunities to all exhibitors.\nVideos\nOur briefings and webinars can be watched here."
+    text="Production in April reached 800 tonnes.\n02 May | Price | 45\nNote: preliminary."
+    assert partition(intro+"\n"+text+"\n02 May | General News")==dict.fromkeys(range(4),"service_card")|{7:"dated_link"}
+    assert not partition("Events\nThe two events generated networking opportunities in May.\n"+text)
+    assert not partition(intro.replace("conferences","2 conferences")+"\n"+text)
