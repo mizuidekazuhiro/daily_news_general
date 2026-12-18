@@ -270,9 +270,8 @@ def scan(db,questions,now,master):
             partial_scan.add(uid)
         lines=[norm(title)]+[norm(x) for x in (body or "").splitlines()]
         joined=" ".join(lines)
-        from src.intelligence_watch_body import partition
-        held=partition(preview) if preview and not body else {}
-        hint=norm(" ".join(v for i,v in enumerate((preview or "").splitlines()) if i not in held)) if not body else ""
+        from src.intelligence_watch_bounds import preview_text
+        hint=norm(preview_text(preview)) if not body else ""
         text=joined+" "+hint
         history=references.get(uid,[])
         rank=0
@@ -386,3 +385,46 @@ def report(db):
             parts.append(f'<p>{escape(x["day"] or "日付不明")}　{link}　{escape(status)} <small>{escape(x["method"])}</small></p>')
         parts.append("</details>")
     return "".join(parts)+"</html>"
+
+
+def followups(db,plans,hits,now):
+    """Promote missing evidence via the existing quota-controlled queue only."""
+    table=lambda n: db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(n,)).fetchone()
+    if not table("body_queue") or not table("selection"):
+        return {}
+    intents=json.loads(Path(__file__).with_name("watch_intents.json").read_text("utf8"))
+    db.execute("""CREATE TABLE IF NOT EXISTS rq_followup(
+        topic TEXT,uid TEXT,need TEXT,matched TEXT,rank INTEGER,created REAL,
+        PRIMARY KEY(topic,uid))""")
+    todo={}
+    for topic,plan in plans.items():
+        _,_,cue,need=next(row for row in intents if re.search(row[0],plan['purpose']))
+        terms=[s for s in re.split(r"[、・と／\s]+",plan.get("next") or "") if len(s)>1]
+        pattern=re.compile("|".join([cue,*map(re.escape,terms)]),re.I)
+        for uid,hit in hits[topic].items():
+            if hit.get("url") or hit.get("method")=="excluded":
+                continue
+            row=db.execute("""SELECT json_extract(doc,'$.title'),json_extract(doc,'$.text')
+                FROM body_queue JOIN archive USING(uid) JOIN selection USING(uid)
+                WHERE uid=? AND NOT dirty AND attempts<3 AND json_extract(info,'$.reason') IS NOT 'STOP'""",(uid,)).fetchone()
+            if not row:
+                continue
+            from src.intelligence_watch_bounds import preview_text
+            evidence=norm((row[0] or "")+" "+preview_text(row[1]))
+            match=pattern.search(evidence)
+            # Weak routes are acquisition leads. They cannot become factual support here.
+            score=1+int(not hit["weak"])+2*bool(match)+int(plan.get("priority")=="高")
+            todo[topic,uid]=(need,match[0] if match else "",score)
+    with transaction(db):
+        previous={(q,u):t for q,u,t in db.execute("SELECT topic,uid,created FROM rq_followup")}
+        db.execute("DELETE FROM rq_followup")
+        for (q,u),(need,word,score) in todo.items():
+            db.execute("INSERT INTO rq_followup VALUES(?,?,?,?,?,?)",
+                       (q,u,need,word,score,previous.get((q,u),now.timestamp())))
+        # Restore the normal hit rank after a pause, removal, or successful acquisition.
+        for u in {uid for _,uid in set(previous)|set(todo)}:
+            db.execute("""UPDATE rq_priority SET rank=max(
+                coalesce((SELECT max(rank) FROM rq_followup WHERE uid=?),0),
+                coalesce((SELECT max(2-json_extract(detail,'$.weak')) FROM rq_hit WHERE uid=?),0))
+                WHERE uid=?""",(u,u,u))
+    return {q:sum(1 for t,u in todo if t==q) for q in plans}

@@ -130,14 +130,15 @@ def rank(records,day,previous,known,associated):
         evidence=re.search(r"[^。 、]{1,14}?(?:延期|中止|撤回|不足|停止|規制|[0-9.]+[%％]増|[0-9.]+[%％]減)",title)
         reason=("「"+evidence.group()+"」の影響範囲を原文で確認。"+reason if evidence else "確認候補　"+reason)
         # Collapse only the presentation when issuer set, location, original amount and schedule agree.
-        preview=unicodedata.normalize("NFKC",(rest[0] or "") if rest else "")
+        from src.intelligence_watch_bounds import preview_text
+        preview=unicodedata.normalize("NFKC",preview_text((rest[0] or "") if rest else ""))
         lead=re.split(r"関連記事|こちらもおすすめ|Read also|Related articles",preview,flags=re.I)[0][:440]
         place=re.search(r"([ァ-ヴー]{3,})(?:製鉄所|工場|事業所|発電所)",lead)
         cost=re.search(r"\d+億(?:\d+万)?(?:ドル|円|ユーロ)",lead)
         start=re.search(r"20\d\d年\d{1,2}(?:[〜～\-]\d{1,2})?月(?=期?(?:の|に|から|までに)?(?:操業|稼働|生産|運転|出荷))",lead)
         if info.get("entities") and place and cost and start and "投資" in lead:
             schedule=re.sub("[〜～]","-",start[0])
-            group=signature([sorted(info["entities"]),place[1],cost[0],schedule])
+            group=group or uid
             reason=f"投資額{cost[0]}、{schedule}の予定を原文で照合。稼働前に必要な資材と調達時期を確認"
         # A common amount is a possible syndication key only for display. No entity/fact merge.
         amount=None
@@ -158,36 +159,88 @@ def rank(records,day,previous,known,associated):
             reason="見出しは完了形、本文は目標。実生産・出荷実績が出るまで供給増の計算を保留"
         rows.append(dict(uid=uid,key=key,tentative=tentative,group=group or uid,news=new,label=label,score=sum(weights.values()),
                          weights=weights,amount=amount,site=place[1] if place else None,owners=sorted(info.get("entities",[])),topic=sorted(tag),day=pub,title=title,action=reason,
+                         projects=sorted({str(x["project"] if isinstance(x,dict) and x.get("project") else x)
+                                          for x in info.get("projects",[])}),
+                         equipment=sorted(set(re.findall(r"[A-Za-z0-9]+号機|第[0-9]+[期号]|電気炉|高炉|圧延機|連鋳機|脱ガス設備|\b(?:caster|furnace|degasser|turbine)\b",title+" "+lead,re.I))),
+                         wording=signature(lead) if len(lead)>120 else None, schedule=re.sub("[〜～]","-",start[0]) if start else None,
                          risk="risk"in flags,deal=info.get("investment"),project=project,
                          discovery=discovery))
     rows.sort(key=lambda r:(-r["score"],r['uid']))
     return rows
 
 
-def unique(rows):
-    keep={}
-    investments=defaultdict(list)
-    for row in rows:
-        group=row["group"],row["key"] if row["label"]=="記事改訂候補" else ""
-        if row.get("amount") and row["day"]:
-            linked=next((g for g in investments[row["amount"]] if
-                         set(keep[g]["owners"]).intersection(row["owners"]) and
-                         (not row.get("site") or not keep[g].get("site") or row["site"]==keep[g]["site"]) and
-                         abs((date.fromisoformat(keep[g]["day"])-date.fromisoformat(row["day"])).days)<=1),None)
-            if linked:
-                group=linked
-            else:
-                investments[row["amount"]].append(group)
-        if group in keep:
-            if row["action"].startswith("投資額") and not keep[group]["action"].startswith("投資額"):
-                old=keep[group]
-                keep[group]=dict(row,other=old.get("other",[])+[old["uid"]])
-                continue
-            keep[group].setdefault("other",[]).append(row["uid"])
-        else:
-            keep[group]=dict(row)
-    return list(keep.values())
+def phase(t):
+    # A plan and a reversal of that plan must not share a presentation key.
+    return tuple(i for i,p in enumerate((
+        r"延期|delay|postpon",r"取消|中止|撤回|cancel|withdraw",r"回避|avoid|avert",
+        r"停止|halt|suspend",r"再開|再稼働|restart|resume",r"受注|発注|order",
+        r"着工|groundbreak",r"稼働開始|commissioned",r"速報|preliminary",
+        r"訂正|修正|revised|corrected",r"確報|final data",r"否定|denies|no plans",
+        r"価格改定|値上げ|price hike",r"買収|acquisition",r"提携|alliance",
+    )) if re.search(p,t,re.I))
 
+
+def unique(rows):
+    """Group presentation copies only. Require positive evidence beyond owners."""
+    keep=[]
+    indexed=defaultdict(list)
+    for r in rows:
+        title=" ".join(unicodedata.normalize("NFKC",r["title"]).casefold().split())
+        title=re.sub(r"\s*(?:\[会員限定\]|【会員限定】|\(会員限定\))$","",title)
+        issuer=tuple(sorted(r["owners"]))
+        keys=[("article",r["uid"])]
+        if title and r.get("day"):
+            keys.append(("headline",title,r["day"],issuer))
+        if r.get("key"):
+            keys.append(("version",r["key"]))
+        if r.get("wording"):
+            keys.append(("lead",r["wording"],r.get("day")))
+        if r.get("amount") and r.get("day") and r.get("site"):
+            if len(r.get("projects",[]))==1:
+                keys.append(("project",tuple(r["projects"]),r["day"],r["site"],r["amount"]))
+        if r.get("amount") and issuer and r.get("day"):
+            # Short category headings can describe the same investment across languages.
+            generic=bool(re.fullmatch(r"投資|出資|設備投資|(?:capital )?investment",title))
+            equip=re.search(r"\bin (?:a )?(?:new )?([\w -]{1,60}) at ([\w .-]+)$",title)
+            if generic or (equip and not re.search(r"\d",equip[1])):
+                keys.append(("investment",issuer,r["amount"],r["day"],equip.groups() if equip else ""))
+        group=None
+        for k in keys:
+            for i in indexed[k]:
+                a=keep[i]
+                if phase(a["title"])!=phase(r["title"]):
+                    continue
+                if any(a.get(f) and r.get(f) and a[f]!=r[f] for f in (
+                    "projects","site","equipment","product","country","amount","schedule",
+                    "capacity","period","counterparty","stage","event_date","subsidiary","status")):
+                    continue
+                if k[0]=="lead" and a["title"]!=r["title"] and not (r.get("projects") and r["projects"]==a.get("projects") and a.get("stage") and a["stage"]==r.get("stage")):
+                    continue
+                if k[0]=="project":
+                    labels=lambda t:set(re.findall(r"[A-Z]{2,}|[\w]+(?:号機|ライン|設備|電炉|高炉|圧延機|連鋳機)",t))
+                    x,y=labels(a["title"]),labels(r["title"])
+                    if (x-y and y-x) or (not r.get("schedule") and not a.get("schedule") and not (x&y)):
+                        continue
+                if k[0]=="version" and title!=a["title"].casefold() and (not phase(title) or not a.get("project") or not r.get("project") or r.get("day")!=a.get("day")):
+                    continue
+                if k[0]=="headline" and (len(title)<12 or title.endswith(("…","..."))) and r.get("key")!=a.get("key"):
+                    continue
+                group=i
+                break
+            if group is not None:
+                break
+        if group is None:
+            for k in keys:
+                indexed[k].append(len(keep))
+            keep.append(dict(r))
+        else:
+            a=keep[group]
+            if r.get("action","").startswith("投資額") and not a.get("action","").startswith("投資額"):
+                keep[group]=dict(r,other=a.get("other",[])+[a["uid"]])
+            else:
+                field="related" if k[0]=="version" and r["title"]!=a["title"] else "other"
+                a.setdefault(field,[]).append(r["uid"])
+    return keep
 
 
 from pathlib import Path

@@ -129,6 +129,29 @@ def values(db,public,policy):
                 a["contradiction"]=True
             a["signal"]=signature([a["signal"],schedule,sizes,checkpoints,sorted({x["stage"] for x in specs[q]})])
         a.update(title=fields[0],review=review,settings=signature(fields),unclear=plans[q]["review"])
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='rq_followup'").fetchone():
+            queued,targets=db.execute("""SELECT count(*),count(nullif(matched,'')) FROM rq_followup
+                JOIN body_queue USING(uid) WHERE topic=?""",(q,)).fetchone()
+            trouble=[]
+            if public is not None:
+                for entity in plans[q].get("entities",[]):
+                    row=db.execute("""SELECT json_extract(attributes,'$.EntityKey') FROM reference_history
+                        WHERE namespace='entity' AND id=? ORDER BY recorded DESC LIMIT 1""",(entity,)).fetchone()
+                    if row:
+                        issue=public.execute("""SELECT error FROM source WHERE issuer=? AND failures>0
+                            AND error IS NOT NULL ORDER BY seen DESC LIMIT 1""",row).fetchone()
+                        if issue:
+                            trouble.append("TLS接続障害" if 'SSL' in issue[0] else "一部資料の取得障害")
+            evidence=Counter(z[1] for z in a["ledger"])
+            follow=("直接根拠候補あり" if evidence['A'] else "間接材料のみ" if evidence['B'] else "直接根拠未確認")
+            follow+="。"+(f"本文取得待ち{queued}件。うち指標語一致{targets}件を優先照合" if queued else "次回の新着・許可済み資料と再照合")
+            if trouble:
+                follow+="。公式資料に"+'、'.join(sorted(set(trouble)))+"。進展の有無は判定保留"
+                a["source_error"]=True
+            a["followup"]=follow
+            a["need"]+="\n"+follow
+            if not a["claims"] and not review:
+                a["text"]+="\n"+follow
         answers[q]=a
     return stamp,answers,assigned
 
@@ -257,13 +280,15 @@ def update_row(api,cfg,pid,row,a,state,day,now):
     current={k:row[k] for k in INPUTS}
     token=signature(current)
     from src.intelligence_watch_brief import indicators,change_kind
-    if not old.get("pending") and "indicators" in old and old.get("signal")==a["signal"] and old.get("token")==token and (
+    scope_changed="indicators" in old and old.get("indicators")!=indicators(a)
+    follow_changed=old.get("followup")!=a.get("followup") or scope_changed
+    if not follow_changed and not old.get("pending") and "indicators" in old and old.get("signal")==a["signal"] and old.get("token")==token and (
             row.get("最終調査")==str(day) or not due(row,day)):
         if old.get("changed_on")==str(day):
             a["change"]=row["変化"]
             a["kind"]=old.get("kind")
         return False
-    if not old.get("pending") and not due(row,day,'indicators' not in old or old.get('token')!=token or old.get('signal')!=a['signal']):
+    if not follow_changed and not old.get("pending") and not due(row,day,'indicators' not in old or old.get('token')!=token or old.get('signal')!=a['signal']):
         return False
     user=api.send(target)
     if user["parent"].get("data_source_id")!=cfg["source"] or user['archived']:
@@ -276,13 +301,15 @@ def update_row(api,cfg,pid,row,a,state,day,now):
     actual=owned(row)
     if any(actual.values()) and actual!=old.get('owned') and actual!=old.get('pending'):
         raise ValueError("managed property edited")
-    changed=old.get('signal')!=a["signal"] or old.get("token")!=token
+    changed=scope_changed or old.get('signal')!=a["signal"] or old.get("token")!=token
     kind,detail=change_kind(old,a,token,day)
+    if a.get("source_error") and kind in ("変化なし","資料不足","再確認"):
+        kind,detail="取得障害","公式資料の一部を確認できず。次の確認欄を参照"
     change=kind+("　"+detail if detail else "")
     if a.get("duplicate"):
         change+="。同条件の調査あり"
     status=("要確認" if a["unclear"] or a.get("contradiction") or a.get("duplicate")
-            or kind in ("再確認","訂正候補","計画変更候補") or any(c["contrary"] for c in a["claims"].values())
+            or kind in ("取得障害","再確認","訂正候補","計画変更候補") or any(c["contrary"] for c in a["claims"].values())
             else "資料不足" if kind=="資料不足" else "調査中")
     progress=row['最終進展']
     events=a['review'].get('events',[])
@@ -298,7 +325,7 @@ def update_row(api,cfg,pid,row,a,state,day,now):
     if status=="調査中" and kind in ("進捗","新規事実候補","判断変更"):
         status="更新"
     if changed:
-        tag=day.isoformat()+"　"+change+"　"+signature([a["signal"],token,old.get("signal"),change])[:8]
+        tag=day.isoformat()+"　"+change+"　"+signature([a["signal"],token,old.get("signal"),change,indicators(a)])[:8]
         item=fold(tag,topic_body(a,old if old.get('token')==token else {},change))
         match=[b for b in api.children(pid) if b["type"]=="toggle" and plain(b)==tag]
         if not match:
@@ -320,7 +347,7 @@ def update_row(api,cfg,pid,row,a,state,day,now):
     live=parse(api.send(target),cfg["columns"])
     if owned(live)!=expected:
         raise ValueError("theme readback")
-    state[pid]=dict(token=token,indicators=indicators(a),kind=kind,
+    state[pid]=dict(token=token,followup=a.get("followup"),indicators=indicators(a),kind=kind,
                     last_evidence=str(day) if set(a["claims"])-set(old.get("claims",[])) else old.get("last_evidence"),
                     signal=a["signal"],text=a["text"],trend=a["trend"],owned=expected,
                     last_answer_change=str(day) if a["text"]!=old.get("text") else old.get("last_answer_change"),
@@ -441,27 +468,33 @@ def layout(api,cfg,day,now,rows,answers,errors):
             for j,k in enumerate(r.get("other",[])[:3],2):
                 links.append(rich("　出典"+str(j),url(k),"gray"))
             for j,k in enumerate(r.get("related",[])[:3],1):
-                links.append(rich("　同じ企業 "+str(j),url(k),"gray"))
-            add([rich(r["day"][5:].replace("-","/"),color="green")],links,[rich(reason(r))])
+                links.append(rich("　同内容候補 "+str(j),url(k),"gray"))
+            add([rich((r["day"][5:].replace("-","/") if r["day"] else "日付未確認"),color="green")],links,[rich(reason(r))])
         blocks.append(dict(type="table",table=dict(table_width=3,has_column_header=True,has_row_header=False,children=table)))
     elif not events:
         blocks.append(block(rich("新たに優先表示する変化はありません。")))
     for a in events[:4]:
         blocks.append(block(rich(a['title'],url(a['pid']),"blue",True),rich("\n"+a['change'])))
     for r in top:
-        m=r.get("chart") or paired(r["title"],r["day"])
+        m=r.get("chart") or (r["day"] and paired(r["title"],r["day"]))
         if m:
             blocks.append(block(rich(m["population"]+"　"+m["basis"],url(r["uid"]),"blue"),
                           rich("\n"+"\n".join(f"{s}　{m['periods'][0]} {x:,} → {m['periods'][1]} {y:,}（{y-x:+,}{m['unit']}）" for s,x,y in m["data"]),bold=True)))
             break
-    edits=[r for r in rows if r["news"] and r["label"]=="記事改訂候補" and
+    shown={v for item in top+extra for v in [item["uid"],*item.get("other",[])]}
+    edits=[r for r in rows if r["news"] and r["uid"] not in shown and r["label"]=="記事改訂候補" and
            re.search("訂正|修正|corrected|revised",r["title"],re.I)]
     if edits:
         blocks.append(fold("訂正・修正の報道　原文を照合",
                            [block(rich(headline(r),url(r["uid"]),"blue")) for r in edits[:5]]))
-    if extra:
-        blocks.append(fold("ほかの動き　"+str(min(5,len(extra)))+"件",
-                           [block(rich(headline(r),url(r["uid"]),"blue")) for r in extra[:5]]))
+    for i in range(0,min(400,len(extra)),50):
+        blocks.append(fold(f"追加の重要変化　{i+1}～{min(i+50,len(extra))}件目／全{len(extra)}件",
+                           [block(rich(headline(r),url(r["uid"]),"blue")) for r in extra[i:i+50]]))
+    older=[r for r in rows if r["news"] and r["uid"] not in shown and r["label"]=="過去資料"
+           and (r["project"] or r["risk"] or r["topic"])]
+    if older:
+        blocks.append(fold("過去資料・公表日未確認　今回の照合候補",
+                    [block(rich(headline(r),url(r["uid"]),"blue")) for r in older[:12]]))
     overview=periods(rows,day)
     if overview:
         blocks.append(fold("週次と暦月の比較　掲載日基準",
@@ -473,7 +506,7 @@ def layout(api,cfg,day,now,rows,answers,errors):
 
 def front(cfg,day,now,pid,rows,answers,errors):
     from src.intelligence_watch_brief import headline,picks,reason,signals
-    top,_=picks(rows)
+    top,extra=picks(rows)
     events=signals(answers)
     runs=[rich("MARKET & BUSINESS INTELLIGENCE",color="blue",bold=True),
           rich(f"\n{day:%Y.%m.%d}　掲載 {now:%H:%M} JST",color="gray")]
@@ -486,12 +519,14 @@ def front(cfg,day,now,pid,rows,answers,errors):
     for i,r in enumerate(top,1):
         runs.extend([rich(f"\n\n0{i}　",color="gray",bold=True),
                      rich(headline(r)[:115],url(r["uid"]),"blue",True),
-                     rich("　"+r["day"][5:].replace("-","/")+" 公表",color="gray"),
+                     rich("　"+(r["day"][5:].replace("-","/") if r["day"] else "日付未確認")+" 公表",color="gray"),
                      rich("\n"+reason(r)[:125])])
         if r.get("original"):
             runs.append(rich("　原文",r["original"],"green"))
     for a in events[:2]:
         runs.extend([rich("\n\n"+a["title"],url(a["pid"]),"green",True),rich("\n"+a["change"])])
+    if extra:
+        runs.append(rich("\n追加の重要変化　"+str(len(extra))+"件",url(pid),"blue"))
     runs.extend([rich("\n\n詳細・週次・月次",url(pid),"blue",True),
                  rich("　調査の追加",url(cfg["database"]),"green",True)])
     for name,k in [("企業","companies"),("案件","projects"),("稼働状態","report")]:
@@ -571,9 +606,11 @@ def run(api,area,cfg,db,public,day,now):
             body=db.execute("""SELECT b.clean FROM body_store b JOIN archive a USING(uid)
                          WHERE uid=? AND b.edited IS json_extract(a.doc,'$.edited')""",(row["uid"],)).fetchone()
             if body and body[0]:
+                from src.intelligence_watch_brief import MEASURE
+                row["body_measure"]=bool(MEASURE.search(body[0]))
                 row["chart"]=comparable(body[0],row["day"] or "日付不明")
     attach_originals(api,rows)
-    edition=signature(["brief-v1.0",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
+    edition=signature(["brief-v1.0.1",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
     if same and log.get("edition")==edition:
         ptr=read(area/"pointer.json")
         cur=api.send("blocks/"+ptr["block"])
@@ -616,7 +653,17 @@ def run(api,area,cfg,db,public,day,now):
     endpoint="blocks/"+target["block"]
     sync(pointer,dict(page=parent,block=target["block"]),parts,lambda:api.send(endpoint),
          lambda v:api.send(endpoint,{"paragraph":{"rich_text":v}},"PATCH"))
-    result=dict(day=str(day),page=pid,errors=errors,updated=len(changes),verified=datetime.now(JST).isoformat(),calls=api.calls)
+    from src.intelligence_watch_brief import picks
+    primary,extra=picks(rows)
+    report=primary+extra
+    counts=dict(top=len(primary),extra=len(extra),
+                grouped=sum(len(r.get("other",[]))+len(r.get("related",[])) for r in report),
+                repeated_owner=sum(any(set(r["owners"])&set(x["owners"]) for x in report[:i]) for i,r in enumerate(report)),
+                research=dict(Counter(a.get("kind","再照合なし") for a in answers.values())),
+                source_error=sum(bool(a.get("source_error")) for a in answers.values()),
+                direct=sum(bool(a.get("claims")) for a in answers.values()),
+                indirect=sum(not a.get("claims") and any(z[1]=="B" for z in a.get("ledger",())) for a in answers.values()))
+    result=dict(quality=counts,day=str(day),page=pid,errors=errors,updated=len(changes),verified=datetime.now(JST).isoformat(),calls=api.calls)
     save(path,dict(result,snapshot=pending.name,edition=edition,base=base,known={**log.get('known',{}),**{r['uid']:r['key'] for r in rows if r["news"]}}))
     propose(api,area,cfg,live,rows,day)
     return result

@@ -164,7 +164,7 @@ def annotate(db,projects,cards,platform=False):
         prior = last.get(pid)
         if prior and prior["published"]>=date:
             prior = None
-        signature=DIGEST(json.dumps([version,h,a["coverage"],date,v,projects.get(pid,{}).get("facts"),
+        signature=DIGEST(json.dumps([version,h if a['coverage'].startswith('FULL_') else DIGEST(a['text']),a["coverage"],date,v,projects.get(pid,{}).get("facts"),
                                      projects.get(pid,{}).get("updated"),cards.get(uid),
                                      (prior["id"],DIGEST(prior["text"])) if prior else None],sort_keys=True))
         hit=db.execute("SELECT 1 FROM reading_cache JOIN reading USING(uid) WHERE uid=? AND signature=?",
@@ -178,7 +178,7 @@ def annotate(db,projects,cards,platform=False):
             info.update(tentative=True,note="案件同一性未確認の仮比較。"+info["note"])
         # Human-reviewed summaries expire on body or project change.
         card = cards.get(uid)
-        if card and h and card["hash"]==h and card["project"]==pid and card["date"]==date and (
+        if card and h and DIGEST(a["text"])==h and card["hash"]==h and card["project"]==pid and card["date"]==date and (
                 not pid or card.get("asof")==projects[pid]["updated"]):
             info.update(note=card["note"],level=card["level"],checked=True)
         db.execute("INSERT OR REPLACE INTO reading VALUES(?,?,?)",

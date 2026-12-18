@@ -143,6 +143,18 @@ def backfill(db,request,now,limit=120):
 
 def retain(db,engine,today):
     """Keep weak leads without importing preview entities or numbers."""
+    # Keep historical rescue leads only for review. Clean entities and numbers win.
+    rows=db.execute("""SELECT s.uid,s.info,s.revision FROM selection s
+        JOIN (SELECT DISTINCT uid FROM selection_log WHERE selected=1 AND reason IN
+           ('RESCUE','OPERATING_RISK_REVIEW','PARAGRAPH')) h USING(uid)
+        JOIN archive USING(uid) WHERE NOT s.selected AND NOT dirty
+        AND json_extract(s.info,'$.reason') IN ('WEAK','NO_SIGNAL')
+        AND NOT EXISTS (SELECT 1 FROM selection_queue q WHERE q.uid=s.uid)""").fetchall()
+    for uid,raw,revision in rows:
+        x=json.loads(raw)
+        x.update(selected=True,reason="HISTORY_REVIEW",provisional=True)
+        db.execute("UPDATE selection SET selected=1,info=?,directive='review' WHERE uid=?",(encode(x),uid))
+        db.execute("INSERT INTO selection_log VALUES(?,?,?,?,?,?)",(uid,revision,time.time(),1,x["reason"],x["score"]))
     from src.intelligence_watch_selection import Selector
     selector=Selector(engine)
     rows=db.execute("""SELECT s.uid,s.info,a.doc,s.revision FROM selection s JOIN archive a USING(uid)

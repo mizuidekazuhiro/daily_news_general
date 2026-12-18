@@ -85,6 +85,29 @@ def observe(root,now,sha):
         day["absent_review"]=[r[0] for r in db.execute("""select source from selection
             where day between ? and ? group by source having count(distinct day)>=8""",
             (str(now.date()-timedelta(days=14)),str(now.date()-timedelta(days=1)))) if r[0] not in day["feeds"]]
+        day["body_status"]=dict(db.execute("SELECT quality,count(*) FROM body_store GROUP BY quality"))
+        day["dirty_since"]=db.execute("""SELECT min(fetched) FROM archive JOIN body_store USING(uid)
+            WHERE dirty>0 AND edited IS json_extract(doc,'$.edited')""").fetchone()[0]
+        day["full_pending"]=count("""body_store b JOIN selection s USING(uid) JOIN archive a USING(uid)
+            LEFT JOIN reading r USING(uid) WHERE b.quality='FULL_TEXT_VERIFIED' AND s.selected
+            AND (a.dirty OR r.hash IS NOT b.hash)""")
+        day["theme_pending"]=count("selection s LEFT JOIN rq_scan i USING(uid) WHERE i.rev IS NOT s.revision")
+        day["ingested"]=db.execute("SELECT count(*) FROM archive WHERE date(received,'+9 hours')=?",(str(now.date()),)).fetchone()[0]
+        day["boilerplate"]=dict(db.execute("""SELECT source,count(*) FROM selection JOIN body_store USING(uid)
+            WHERE quality='BOILERPLATE' GROUP BY source"""))
+        day["alerts"]=[]
+        if count("sqlite_master WHERE name='rq_followup'"):
+            day["followups"]=dict(db.execute("SELECT topic,count(*) FROM rq_followup GROUP BY topic"))
+            day["preview_review"]=count("preview_review") if count("sqlite_master WHERE name='preview_review'") else None
+        if day["dirty_since"] and now.timestamp()-day["dirty_since"]>48*3600:
+            day["alerts"].append("body_recheck_over_48h")
+        days=sorted((k,v)for k,v in run["days"].items()if k<str(now.date()) and "full_pending"in v)
+        if len(days)>=2 and day["full_pending"] and all(day["full_pending"]>=v["full_pending"]>0 for _,v in days[-2:]):
+            day["alerts"].append("full_analysis_backlog")
+        if days:
+            prior=days[-1][1].get("boilerplate",{})
+            day["alerts"].extend("quality:"+k for k,v in day["boilerplate"].items()
+                                 if v-prior.get(k,0)>=max(5,prior.get(k,0)))
         run["trial"]=[list(r) for r in db.execute("select day,slot,finished,calls,err from fills where day>=? order by run",(str(start),))]
     collected=datetime.fromtimestamp(official["start"],JST)
     day.update(official=official.get("sha")==sha and collected.date()==now.date() and bool(official["attempts"]),
@@ -104,6 +127,8 @@ def finish(root,now,sha,record):
     day["last_attempt"]=record
     if record.get("ok") and record.get("digest"):
         day["publication"]=record["time"]
+        if isinstance(record["digest"],dict) and record["digest"].get("quality"):
+            day["quality"]=record["digest"]["quality"]
     save(path,data)
     if record.get("ok"):
         data["backup"]=snapshot(root,now,sha)["time"][:10]

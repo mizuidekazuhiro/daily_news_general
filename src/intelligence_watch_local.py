@@ -57,19 +57,25 @@ def get(db, k, default=None):
 
 def upsert(db, a, priority=2):
     uid = a["id"]
+    from src.intelligence_watch_bounds import preview_text
+    clean=preview_text(a["text"])
     previous = db.execute("SELECT doc FROM archive WHERE uid=?", (uid,)).fetchone()
     if previous and json.loads(previous[0]) == a:
         return 0
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='body_store'").fetchone():
-        from src.intelligence_watch_body import index, schedule
-        index(db,uid,normalize(a["title"]+" "+a["text"]))
+        from src.intelligence_watch_body import index, schedule, log_preview
+        log_preview(db,a)
+        cached=db.execute("SELECT clean FROM body_store WHERE uid=? AND edited IS ?",(uid,a.get("edited"))).fetchone()
+        if cached is not None:
+            clean=cached[0]
+        index(db,uid,normalize(a["title"]+" "+clean))
         if a["source"] in ("general","nikkei"):
             db.execute("DELETE FROM body_queue WHERE uid=?",(uid,))
             schedule(db,a,0 if a.get("processed") else 1)
     doc = encode(a)
     # Group identical reports for display only. Evidence and row identity never collapse.
     digest = key_for([a["published"], normalize(a["title"]) or uid])
-    data=(a.get("seen") or a["published"],doc,normalize(a["title"]+" "+a["text"]),digest,priority)
+    data=(a.get("seen") or a["published"],doc,normalize(a["title"]+" "+clean),digest,priority)
     # SQLite can propagate an outer UPSERT conflict policy to queue triggers.
     # An edit to an already queued article must keep its original queue entry.
     if previous:
@@ -189,7 +195,8 @@ def evaluate(db, engine, day, stats, limit):
                 full = enriched(db,a)
                 r = engine.route(full, day)
                 if full is not a:
-                    baseline = engine.route(a,day)
+                    from src.intelligence_watch_bounds import preview_text
+                    baseline = engine.route(dict(a,text=preview_text(a["text"])),day)
                     r["body_quality"] = full["coverage"]
                     # A body-only link must survive a paragraph-level check.
                     additions = set(r["links"])-set(baseline["links"])
@@ -272,6 +279,9 @@ def run(root, reader, owner, db, stats, now):
     if body_limit:
         from src.intelligence_watch_body import initialize, drain, schedule
         initialize(db)
+        from src.intelligence_watch_body import review_previews
+        with transaction(db):
+            stats["preview_review"]=review_previews(db)
     invalidate(db, cfg, projects)
     day = now.date().isoformat()
     for source in ("general","nikkei"):

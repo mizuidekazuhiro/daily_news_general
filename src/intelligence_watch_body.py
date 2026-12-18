@@ -5,7 +5,7 @@ import re
 import time
 
 from src.intelligence_identity import normalize
-from src.intelligence_watch_bounds import VERSION, edges, partition
+from src.intelligence_watch_bounds import VERSION, edges, partition, preview_text
 
 DIGEST = lambda s: sha256(s.encode("utf8")).hexdigest()
 NOISE = re.compile(
@@ -289,8 +289,40 @@ def enriched(db,a):
     row = db.execute("SELECT clean,quality FROM body_store WHERE uid=? AND edited IS ?",(a["id"],a.get("edited"))).fetchone()
     if row:
         return dict(a,text=row[0],coverage=row[1])
-    if "\n" in a["text"]:
-        held = partition(a["text"])
-        if held:
-            return dict(a,text="\n".join(s for i,s in enumerate(a["text"].splitlines()) if i not in held))
+    text=preview_text(a["text"])
+    if text!=a["text"]:
+        return dict(a,text=text,coverage=a["coverage"] if text else "title")
     return a
+
+def review_previews(db):
+    """Reindex old previews once per boundary revision. Never edit original doc."""
+    db.execute("""CREATE TABLE IF NOT EXISTS preview_review(
+        uid TEXT,revision TEXT,policy INTEGER,checked REAL,held TEXT,
+        PRIMARY KEY(uid,revision,policy))""")
+    row=db.execute("SELECT v FROM cursor_state WHERE k='preview_policy'").fetchone()
+    if row and row[0]==str(VERSION):
+        return 0
+    count=0
+    for uid,raw,body,old in db.execute("""SELECT a.uid,doc,b.uid,a.plain FROM archive a LEFT JOIN body_store b
+        ON b.uid=a.uid AND b.edited IS json_extract(doc,'$.edited') WHERE json_extract(doc,'$.text')<>''"""):
+        a=json.loads(raw)
+        log_preview(db,a)
+        text=normalize(a["title"]+" "+preview_text(a["text"]))
+        if not body and old!=text:
+            index(db,uid,text)
+            db.execute("UPDATE archive SET dirty=max(dirty,1),plain=? WHERE uid=?",(text,uid))
+            count+=1
+    db.execute("INSERT OR REPLACE INTO cursor_state VALUES('preview_policy',?)",(str(VERSION),))
+    return count
+
+
+def log_preview(db,a):
+    raw=a["text"]
+    if not raw or preview_text(raw)==raw:
+        return False
+    db.execute("""CREATE TABLE IF NOT EXISTS preview_review(
+        uid TEXT,revision TEXT,policy INTEGER,checked REAL,held TEXT,
+        PRIMARY KEY(uid,revision,policy))""")
+    db.execute("INSERT OR IGNORE INTO preview_review VALUES(?,?,?,?,?)",
+        (a["id"],DIGEST(raw),VERSION,time.time(),json.dumps(partition(raw))))
+    return True

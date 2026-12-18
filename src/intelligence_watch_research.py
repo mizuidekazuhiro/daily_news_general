@@ -150,6 +150,8 @@ def update(db,request,owner,now,stats,master=None):
         p["brief"]="調査設定を読めません。前回履歴を保持し、今回の更新は保留。"
         return
     plans,hits,mode,count=scan(db,questions,now,master)
+    from src.intelligence_watch_inquiry import followups
+    p["followups"]=followups(db,plans,hits,now)
     brief=[]
     links=[]
     sources=[]

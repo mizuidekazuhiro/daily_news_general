@@ -7,7 +7,7 @@ import hashlib
 import re
 import unicodedata
 
-VERSION = 2
+VERSION = 3
 RELATED = re.compile(
     r"^(?:関連記事(?:一覧)?|あわせて読みたい|こちらも(?:どうぞ|おすすめ)|おすすめ(?:記事)?|"
     r"新着記事|人気記事|アクセスランキング|もっと読む|関連ニュース|こちらも読む|"
@@ -45,6 +45,8 @@ def partition(raw, linked=(), repeated=()):
     rows = [(i,s.strip()) for i,s in enumerate(raw.splitlines()) if s.strip()]
     held = {}
     linked, repeated = set(linked),set(repeated)
+    if card_wall(raw):
+        return {i:'missing_body' for i,s in rows}
     group = []
     after_text = section = False
     def flush(at_end):
@@ -68,6 +70,12 @@ def partition(raw, linked=(), repeated=()):
             flush(False)
             held[i] = "recommendation_label"
             section = not mark["tail"] or not mark["tail"][1:].strip()
+            continue
+        if PROMO.search(s) and (len(s)<145 and (pos>=len(rows)-6 or i in linked)) and not STRUCTURED.search(s):
+            held[i]='navigation'
+            continue
+        if re.match(r"^(?:Invest in .{1,140}(?:stocks|ETFs).{0,45}start (?:from|with)|Discover .{1,120} and invest before)",s,re.I):
+            held[i]="promotion"
             continue
         if i in linked:
             held[i] = "link_card"
@@ -106,3 +114,36 @@ def partition(raw, linked=(), repeated=()):
         for i,_ in tail:
             held[i]="missing_body"
     return held
+
+PROMO=re.compile(r"見逃し配信|セミナーに登録|会員登録はこちら|無料で登録|ニュースレター登録|フォローすること|フォローできなく|によって運営されています|all rights reserved|copyright ©|cookie settings|subscribe to our|sign up for",re.I)
+
+def card_wall(text):
+    # A flattened series of teaser titles plus independent UI markers.
+    if re.search(r"[|\t]|(?:^|\n)(?:注[0-9]|※|出典|表[0-9])",text):
+        return False
+    if re.search(r"\d[\d,.]*\s*(?:[%％]|MTPA|ktpa|MW|mm|万トン|万t|tonnes?|tons?)",text,re.I):
+        return False
+    if re.match(r"(?:Select (?:market|reference) data provided by .{0,220}(?:Copyright|All rights reserved)(?=.{0,250}(?:Database provided by|All rights reserved|Select reference|© 20))|Copyright © .{0,150}All rights reserved\.?$)",text,re.I):
+        return True
+    if re.fullmatch(r"(?:Please enable JS and disable any ad blocker|Please enable JavaScript to continue)[. ]*",text.strip(),re.I):
+        return True
+    if re.fullmatch(r"スクラップ記事やフォロー.{1,90}マイページが作れます。",text.strip()):
+        return True
+    lead=re.split(r"によって運営されています|Copyright ©",text,1,flags=re.I)[0]
+    if re.search(r"。[^。]{12,}。",lead) or re.search(r"\d[\d.,]*\s*(?:MTPA|ktpa|MW|mm|万トン)",lead,re.I):
+        return False
+    controls=len(set(m[0].lower() for m in PROMO.finditer(text)))>=2
+    headings=len(re.findall(r"【[^】]{2,35}】|[?？…]",lead))
+    return (controls and (headings>=3 or (len(lead)<120 and "提供コンテンツ" in lead))) or (
+        text.startswith("【") and "。" not in text and text.count("【")>=3 and headings>=6)
+
+
+def preview_text(raw):
+    if not raw:
+        return ""
+    if card_wall(raw):
+        return ""
+    if "\n" not in raw:
+        return raw
+    held=partition(raw)
+    return "\n".join(s for i,s in enumerate(raw.splitlines()) if i not in held)
