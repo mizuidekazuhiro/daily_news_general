@@ -64,3 +64,12 @@ def test_original_link_survives_regrouping():
              topic=[],project=False,deal=False,discovery=False,risk=False,weights={},title="新規設備を延期")
     attach_originals(API(),[row])
     assert picks([row])[0][0]["original"]=="https://example.org/news/item"
+
+def test_supplement_uses_other_subjects_without_erasing_sources():
+    first=dict(uid="a",group="a",key="1",news=True,label="当日公表",score=95,owners=["issuer"],
+               topic=[],project=True,deal=True,discovery=False,risk=False,weights={},title="新工場の投資計画を延期")
+    other=dict(first,uid="b",group="b",title="Investment postponed")
+    top,extra=picks([first,other])
+    assert not extra and len(top)==1 and top[0]["related"]==["b"]
+    assert "related" not in first
+    assert not picks([dict(first,title="新商品開発賞の受賞")])[0]

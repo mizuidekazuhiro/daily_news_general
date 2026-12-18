@@ -440,6 +440,8 @@ def layout(api,cfg,day,now,rows,answers,errors):
                 links.append(rich("　原文",r["original"],"green"))
             for j,k in enumerate(r.get("other",[])[:3],2):
                 links.append(rich("　出典"+str(j),url(k),"gray"))
+            for j,k in enumerate(r.get("related",[])[:3],1):
+                links.append(rich("　同じ企業 "+str(j),url(k),"gray"))
             add([rich(r["day"][5:].replace("-","/"),color="green")],links,[rich(reason(r))])
         blocks.append(dict(type="table",table=dict(table_width=3,has_column_header=True,has_row_header=False,children=table)))
     elif not events:
@@ -571,7 +573,7 @@ def run(api,area,cfg,db,public,day,now):
             if body and body[0]:
                 row["chart"]=comparable(body[0],row["day"] or "日付不明")
     attach_originals(api,rows)
-    edition=signature(["brief-v1",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
+    edition=signature(["brief-v1.0",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
     if same and log.get("edition")==edition:
         ptr=read(area/"pointer.json")
         cur=api.send("blocks/"+ptr["block"])

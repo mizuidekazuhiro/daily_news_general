@@ -73,6 +73,8 @@ def picks(rows):
         measured=bool(re.search(r"\d[\d.,]*\s*(?:億|万|%|％|million|billion|tpa|ton|ドル|円)",r["title"],re.I))
         reversal=bool(re.search("中止|延期|停止|撤回|撤退|下方修正|cancel|postpon|suspend|shutdown",r["title"],re.I))
         focus=bool(r["topic"] or r["project"] or r["discovery"] or r["risk"] or r["deal"])
+        if re.search(r"社長賞|表彰|受賞| wins? (?:an? )?award",r["title"],re.I) and not (measured or reversal):
+            return 0,False
         return (reversal*30+measured*18+focus*6+r["score"]+min(10,r["weights"].get("priority",0)),
                 reversal or (measured and (focus or r["score"]>=60)) or (focus and r["score"]>=85))
     fresh=sorted([r for r in news if r["label"] not in ("過去資料","記事改訂候補") and merit(r)[1]],
@@ -84,7 +86,17 @@ def picks(rows):
         top.append(r)
         if len(top)==3:
             break
-    more=[r for r in fresh if r not in top]
+    # Keep additional sources under the same publisher/entity without
+    # assuming two stories are about the same transaction.
+    more=[]
+    for r in fresh:
+        if r in top:
+            continue
+        parent=next((x for x in top+more if set(x["owners"]) & set(r["owners"])),None)
+        if parent is not None:
+            parent.setdefault("related",[]).append(r["uid"])
+        else:
+            more.append(r)
     return top,more
 
 
