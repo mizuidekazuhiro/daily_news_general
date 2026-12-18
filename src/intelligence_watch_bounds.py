@@ -109,9 +109,6 @@ def partition(raw, linked=(), repeated=()):
     for pos,(i,s) in enumerate(rows):
         if i in held:
             continue
-        if pos>=last_content-7 and re.match(r"^Select (?:market|reference) data provided by ",s,re.I) and card_wall(s):
-            held[i]="footer"
-            continue
         if pos>=last_content-7:
             offset=author_offset(s)
             if offset is not None:
