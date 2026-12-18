@@ -6,7 +6,7 @@ arbitrary URL. A candidate is not an assignment or evidence of production.
 import re
 import unicodedata
 
-from src.intelligence_watch_inquiry import FUTURE_ORDER, ORDERING
+from src.intelligence_watch_inquiry import FUTURE_ORDER, ORDERING, PLACED
 
 _BULLET = re.compile(r"^[•●■▪※‣◦]|^[-–]\s")
 _CAP = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)"
@@ -18,7 +18,7 @@ _FORECAST = re.compile(r"\bby\b|commission|commision|target|schedul|expected|予
 _SPEC = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:mm\b|kg\s*(?:/|per)\s*m(?:etre|eter)?\b|"
                    r"-\s*t(?:on(?:ne)?)?\b|-\s*stand\b|-\s*strand\b|ミリ|ストランド)|"
                    r"\b(?:one|two|three|four|five|six)-strand\b", re.I)
-_ORDER = re.compile(r"equipment ordered|\borders?\b[^;.!?]{0,50}\bplaced\b|contracted |part of the order|発注済|受注した",re.I)
+_ORDER = re.compile(r"has contracted |part of the order|発注済|受注した|"+PLACED,re.I)
 _UNCERTAIN = re.compile(r"\b(?:if|not|never|no|cancel\w*|postpone\w*|delay\w*|may|could)\b|"
                         r"未発注|見送|延期|中止|計画変更|未定|していない|可能性",re.I)
 

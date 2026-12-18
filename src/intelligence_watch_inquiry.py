@@ -128,11 +128,17 @@ def interpret(fields,aliases):
                 review=need=="検索式を確認" or not groups or (not query and not (names or locations or concepts)))
 
 
+# An order noun and a distant participle are not proof of procurement.
 ORDERING = (r"発注手続|注文手続|ordering process|in the process of ordering|"
-            r"\bordering(?: of [^.;!?]{1,42}?)? (?:is |was )?(?:in progress|under ?way)\b")
+            r"\bordering(?: of [^.;!?]{1,42}?)? (?:is |was )?(?:in progress|under ?way)\b|"
+            r"\borders?\b[^.;!?]*?\bbeing placed\b")
 FUTURE_ORDER = (r"発注予定|注文する予定|will order|plans? to order|to place an order|"
-                r"\borders?\b[^.;!?]{0,36}?\b(?:will|would|shall|yet to|expected to|scheduled to|due to|"
-                r"planned to|remain to|are to|is to) be placed\b")
+                r"\b(?:will|would|shall|to|should|must|might|can)\b[^.;!?]*?\bbe ordered\b|"
+                r"\borders?\b[^.;!?]*?\bbe placed\b")
+PLACED = (r"\borders? (?:placed|(?:have been|has been|were|was) placed)\b|"
+          r"\borders? (?:for|of) [^.;!?]+? (?:have been|has been|were|was) placed\b|"
+          r"\b(?:equipment|machinery|mill|was|were|has been|have been) ordered\b|"
+          r"\bplaced (?:an |the )?orders?\b")
 
 STAGES=[
  ("中止・撤回",r"キャンセル|中止|撤回|cancel+ed|withdrawn|abandoned"),
@@ -147,7 +153,7 @@ STAGES=[
  ("起工式",r"起工式|groundbreaking|broke ground"),
  ("着工",r"着工した|建設開始|construction (?:has )?(?:begun|started)"),
  ("受注",r"受注した|受注済|won (?:an? )?(?:contract|order)|received an order"),
- ("発注",r"発注済|発注した|注文済|has contracted|placed an order|\borders?\b[^;.!?]{0,55}\bplaced\b|\bordered\b|awarded .{0,30}contracts?"),
+ ("発注",r"発注済|発注した|注文済|has contracted|awarded .{0,30}contracts?|"+PLACED),
  ("取締役会承認",r"取締役会.{0,10}承認|board approved"),
  ("投資決定",r"投資決定|final investment decision"),
  ("更新",r"設備.{0,5}更新|revamp"),

@@ -213,7 +213,7 @@ def topic_body(a,prev,change):
                           rich(description(c))))
     shown=set()
     for x in a.get("specs",[]):
-        ref=(x["source"],x["page"],x["stage"])
+        ref=(x["source"],x["page"],x["stage"],x["site"])
         if ref in shown or len(shown)>=6:
             continue
         shown.add(ref)
