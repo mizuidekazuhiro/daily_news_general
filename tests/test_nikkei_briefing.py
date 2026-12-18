@@ -201,3 +201,36 @@ def test_forecast_note_does_not_override_reported_change():
         "note": "前年比・横ばい",
     }
     assert figures([figure], source)[0]["note"] == "予想と一致"
+
+
+@pytest.mark.parametrize("status", ["rejected_navigation_text", "failed", "unknown"])
+def test_notion_rejected_body_is_never_resurrected(monkeypatch, status):
+    from src import nikkei_history
+
+    a = dict(row(), text="navigation", importance_score=-2)
+    props = {
+        "Title": {"title": [{"plain_text": a["title"]}]},
+        "Source": {"select": {"name": "Nikkei"}},
+        "Edition": {"select": {"name": a["edition"]}},
+        "Issue Date": {"date": {"start": a["date"]}},
+        "URL": {"url": a["url"]},
+        "Full Text Status": {"select": {"name": status}},
+        "Importance Score": {"number": -2},
+    }
+    page = {"id": a["page_id"], "url": a["notion_url"], "properties": props}
+    monkeypatch.setenv("NIKKEI_ARTICLES_DB_ID", "fixture")
+    monkeypatch.setattr(
+        nikkei_history,
+        "notion_request",
+        lambda *args: {"results": [page], "has_more": False},
+    )
+    monkeypatch.setattr(
+        nikkei_history, "get_body", lambda *_: pytest.fail("unsafe body")
+    )
+    if status == "rejected_navigation_text":
+        current, _ = library(a["date"], a["edition"], 9, [a])
+        assert len(current) == 1 and current[0]["body"] == ""
+        assert current[0]["legacy"] == -2
+    else:
+        with pytest.raises(ValueError, match="notion_body_status"):
+            library(a["date"], a["edition"], 9, [a])

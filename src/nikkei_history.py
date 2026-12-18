@@ -101,12 +101,15 @@ def library(day, edition, days, scored):
                     src.get("headline"),
                 ):
                     raise ValueError("notion_title_mismatch")
-                if (props["Full Text Status"]["select"] or {}).get("name") not in (
-                    "saved",
-                    "existing",
-                ):
+                status = (props["Full Text Status"]["select"] or {}).get("name")
+                if status == "rejected_navigation_text":
+                    # The saver intentionally rejected this body. Never resurrect the
+                    # scraped navigation text from the scoring input or Notion.
+                    a["body"] = ""
+                elif status in ("saved", "existing"):
+                    a["body"] = src.get("text") or get_body(row["id"])
+                else:
                     raise ValueError("notion_body_status")
-                a["body"] = src.get("text") or get_body(row["id"])
                 a["legacy"] = props["Importance Score"]["number"]
                 if src and a["legacy"] != src.get("importance_score"):
                     raise ValueError("notion_score_mismatch")
