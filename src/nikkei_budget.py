@@ -66,6 +66,21 @@ class Journal:
             or any(not k or type(v) is not int or v < 0 for k, v in charges.items())
         ):
             raise ValueError("unreconciled")
+        self._create(month, charges)
+
+    def initialize_frozen(self, month, *, exclusive=False):
+        """Opt into index-only delivery when pre-cutover costs are unknown.
+
+        No assumed spend or spendable balance. Only a later JST month can
+        make new reservations, even on a restart or near midnight.
+        """
+        if exclusive is not True or month != self.clock().astimezone(JST).strftime(
+            "%Y-%m"
+        ):
+            raise ValueError("unreconciled")
+        self._create(month, None)
+
+    def _create(self, month, charges):
         data = {
             "host": self.identity(),
             "start": month,
@@ -108,12 +123,14 @@ class Journal:
                 key,
                 {
                     "paid": sum(data["imports"].values())
-                    if key == data["start"]
+                    if key == data["start"] and data["imports"] is not None
                     else 0,
                     "holds": {},
                     "articles": 0,
                 },
             )
+            if key == data["start"] and data["imports"] is None:
+                m["frozen"] = True
             yield data, m, key, dt
             db.execute(
                 "update ledger set value=?,checksum=? where id=1",
@@ -124,6 +141,8 @@ class Journal:
         """Reserve every outstanding Luna batch together, or just one bounded Sol."""
         with self.transaction() as (_, m, key, dt):
             days = calendar.monthrange(dt.year, dt.month)[1]
+            if m.get("frozen"):
+                return [], "issue_budget"
             if dt.day == days and dt.hour == 23 and dt.minute >= 50:
                 return [], "month_boundary"
             available = CAP - m["paid"] - sum(m["holds"].values())
@@ -166,7 +185,8 @@ class Journal:
     def authorize(self, h):
         with self.transaction() as (_, m, key, dt):
             if (
-                key != h[0]
+                m.get("frozen")
+                or key != h[0]
                 or m["holds"].get(h[1]) != h[-1]
                 or (
                     dt.day == calendar.monthrange(dt.year, dt.month)[1]
@@ -194,6 +214,17 @@ class Journal:
 
     def snapshot(self):
         with self.transaction() as (_, m, key, dt):
+            if m.get("frozen"):
+                return {
+                    "month": key,
+                    "spent": None,
+                    "reserved": CAP / JPY,
+                    "remaining": 0,
+                    "projected": None,
+                    "basis": BASIS,
+                    "cap": CAP / JPY,
+                    "reason": "unreconciled_transition_month",
+                }
             pending = sum(m["holds"].values())
             used = m["paid"] + pending
             days = calendar.monthrange(dt.year, dt.month)[1]

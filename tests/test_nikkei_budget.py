@@ -464,3 +464,36 @@ def test_sdk_request_offline():
     assert len(invocations) == 1 and invocations[0]["prompt_cache_options"] == {
         "mode": "explicit"
     }
+
+
+def test_unreconciled_transition_is_index_only_until_jst_rollover(tmp_path):
+    from datetime import timezone
+
+    at = [datetime(2026, 12, 19, 0, tzinfo=timezone.utc)]
+    cl = Fake()
+
+    def new_editor():
+        e = Editor(tmp_path / "cache", config(), cl)
+        e.journal.clock = lambda: at[0]
+        return e
+
+    j = new_editor().journal
+    with pytest.raises(ValueError):
+        j.initialize_frozen("2026-12")
+    with pytest.raises(ValueError):
+        j.initialize_frozen("2027-01", exclusive=True)
+    j.initialize_frozen("2026-12", exclusive=True)
+    with pytest.raises(FileExistsError):
+        j.initialize("2026-12", {"legacy": 0, "tests": 0}, exclusive=True)
+    for ed in ("morning", "evening"):
+        html, _, m = compose([dict(sample(), edition=ed)], [], new_editor())
+        assert m["mode"] == "index" and "予算制限・AI分析なし" in html
+        assert m["budget"]["spent"] is None and m["budget"]["remaining"] == 0
+        assert m["budget"]["reserved"] == 450 and not cl.calls
+        assert not j.reserve(SOL, [(100, 1500)])[0]
+        at[0] = datetime(2026, 12, 31, 14, 59, tzinfo=timezone.utc)
+    at[0] = datetime(2026, 12, 31, 15, 0, tzinfo=timezone.utc)
+    assert j.snapshot()["month"] == "2027-01" and j.snapshot()["remaining"] == 450
+    _, _, m = compose([sample()], [], new_editor())
+    assert m["mode"] == "normal" and len(cl.calls) == 2
+    assert 0 < j.snapshot()["remaining"] < 450
