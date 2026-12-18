@@ -97,3 +97,18 @@ def test_procurement_status_shared_by_passages_and_specs(statement, expected, la
 def test_bounded_product_phrase(line, matches):
     row, = run(unit(line+" at North"), issuer="Vendor A")
     assert bool(row["products"]) is matches
+
+
+@pytest.mark.parametrize("text", [
+    "Other 8mtpa facility North 1mtpa industrial press East 8mtpa plant",
+    "North 1 MTPA industrial press West 2 MTPA production line",
+    "北部 30万トン North industrial press 西部 80万トン",
+])
+def test_unlisted_sites_in_flattened_table_do_not_contribute_values(text):
+    from src.intelligence_watch_insights import classify_evidence
+    row, = run(unit(text), issuer="Vendor A")
+    assert row["scope"]=="multiple" and not row["capacity"]
+    plan=dict(groups=[["North"],["industrial press"]], purpose="設備投資")
+    doc=dict(url="https://test.invalid/doc",weak=False,lines=[(1,text)])
+    _,_,claims,ledger=classify_evidence(plan,[],[doc])
+    assert not claims and ledger[0][1]=="B" and "帰属" in ledger[0][2]

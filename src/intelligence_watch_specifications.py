@@ -27,6 +27,21 @@ def _norm(s):
     return " ".join(unicodedata.normalize("NFKC",s).replace("\xad","").split())
 
 
+def mixed_capacity(text):
+    """Do not attach a flattened table's neighbouring capacities to one site."""
+    s = _norm(text)
+    values = list(_CAP.finditer(s))
+    if len(values) < 2:
+        return False
+    if len(values) == 2:
+        # Only treat a contiguous from/to pair as one comparison.
+        before = s[:values[0].start()]
+        between = s[values[0].end():values[1].start()].strip().casefold()
+        if (between == "to" and re.search(r"\bfrom\s*$",before,re.I)) or between in {"から","→"}:
+            return False
+    return True
+
+
 def _pattern(names):
     words = [re.escape(_norm(n)) for n in names if n and n.strip()]
     return re.compile(r"(?<![a-z0-9])(?:"+"|".join(words or [r"(?!)"])+r")(?![a-z0-9])",re.I)
@@ -100,7 +115,7 @@ def extract_specs(units, *, company, site, aliases=(), other_sites=(), competito
         text = " ".join(v[1] for v in block)
         own = bool(owner.search(text))
         targeted = bool(place.search(text))
-        ambiguous = bool(rivals.search(text) or other.search(text)
+        ambiguous = bool(rivals.search(text) or other.search(text) or mixed_capacity(text)
                          or (role=="operator" and issuer and not by_owner))
         same = preceding == (page,col,start-1) and not ambiguous
         preceding = (page,col,block[-1][0]) if own and targeted and not ambiguous else None

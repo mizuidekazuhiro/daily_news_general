@@ -193,6 +193,7 @@ INTENTS=json.loads(Path(__file__).with_name("watch_intents.json").read_text("utf
 def classify_evidence(plan,hits,docs):
     """No headline, review text, cross-column or cross-document joins create claims."""
     from src.intelligence_watch_inquiry import matcher,norm,stages
+    from src.intelligence_watch_specifications import mixed_capacity
     intent,gate,need=next((i,re.compile(g,re.I),n) for p,i,g,n in INTENTS if re.search(p,plan["purpose"]))
     tests=[matcher(group) for group in plan["groups"]]
     excluded=matcher(plan.get("exclude",[]))
@@ -213,6 +214,10 @@ def classify_evidence(plan,hits,docs):
                     continue
                 if level not in ("A","B"):
                     level,why="B","対象一致・問いへの直接性未確認"
+                if mixed_capacity(s):
+                    if level != "A":
+                        why="複数の能力表記・帰属要確認"
+                    continue
                 cue=gate.search(s)
                 if not cue or re.search(r"未確認|未定|していない|見通しに過ぎ|可能性|\b(?:not|may|could|might|no|if)\b",s):
                     continue
