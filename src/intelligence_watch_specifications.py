@@ -6,6 +6,8 @@ arbitrary URL. A candidate is not an assignment or evidence of production.
 import re
 import unicodedata
 
+from src.intelligence_watch_inquiry import FUTURE_ORDER, ORDERING
+
 _BULLET = re.compile(r"^[•●■▪※‣◦]|^[-–]\s")
 _CAP = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)"
                   r"[\s-]*(MTPA|Mtpy|million (?:metric )?(?:tonnes|tons) (?:a year|per year|per annum)|"
@@ -16,7 +18,7 @@ _FORECAST = re.compile(r"\bby\b|commission|commision|target|schedul|expected|予
 _SPEC = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:mm\b|kg\s*(?:/|per)\s*m(?:etre|eter)?\b|"
                    r"-\s*t(?:on(?:ne)?)?\b|-\s*stand\b|-\s*strand\b|ミリ|ストランド)|"
                    r"\b(?:one|two|three|four|five|six)-strand\b", re.I)
-_ORDER = re.compile(r"equipment ordered|orders?.{0,50}placed|contracted |part of the order|発注済|受注した",re.I)
+_ORDER = re.compile(r"equipment ordered|\borders?\b[^;.!?]{0,50}\bplaced\b|contracted |part of the order|発注済|受注した",re.I)
 _UNCERTAIN = re.compile(r"\b(?:if|not|never|no|cancel\w*|postpone\w*|delay\w*|may|could)\b|"
                         r"未発注|見送|延期|中止|計画変更|未定|していない|可能性",re.I)
 
@@ -60,10 +62,12 @@ def _stage(s):
         return "review"
     if re.search("civil works? (?:is |are )?(?:underway|in progress)|土木工事中",s,re.I):
         return "civil"
+    if re.search(ORDERING,s,re.I):
+        return "ordering"
+    if re.search(FUTURE_ORDER,s,re.I):
+        return "plan"
     if _ORDER.search(s):
         return "order"
-    if re.search(r"ordering in progress|発注手続",s,re.I):
-        return "ordering"
     if re.search(r"\b(?:plans?|announced|proposed)\b|計画",s,re.I):
         return "plan"
     return "unknown"

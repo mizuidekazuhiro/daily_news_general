@@ -213,12 +213,13 @@ def topic_body(a,prev,change):
                           rich(description(c))))
     shown=set()
     for x in a.get("specs",[]):
-        ref=(x["source"],x["page"])
+        ref=(x["source"],x["page"],x["stage"])
         if ref in shown or len(shown)>=6:
             continue
         shown.add(ref)
+        label={"ordering":"発注手続中","order":"発注済みの記載","civil":"土木工事","plan":"計画段階"}.get(x["stage"],"対象工程を原文照合")
         body.append(block(rich("公式資料　"+x["site"]+"　p."+str(x["page"]),x["source"]+"#page="+str(x["page"]),"blue"),
-                          rich("　対象工程を原文照合　"+" ／ ".join(t["target"] for t in x["schedule"]))))
+                          rich("　資料時点の候補　"+label+"　"+" ／ ".join(t["target"] for t in x["schedule"]))))
     for name,link in a['review'].get("sources",[]):
         body.append(block(rich(name,link,"blue")))
     for key,label in [('support','支持表現'),('contrary','反対表現'),('refs','関連報道')]:

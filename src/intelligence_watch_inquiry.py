@@ -7,7 +7,7 @@ from html import escape
 from src.intelligence_watch_settings import encode,key_for
 from src.intelligence_watch_store import transaction
 
-ISSUER_VERSION="issuer-3"
+ISSUER_VERSION="issuer-4"
 
 
 def issuer_key(plans):
@@ -128,12 +128,18 @@ def interpret(fields,aliases):
                 review=need=="検索式を確認" or not groups or (not query and not (names or locations or concepts)))
 
 
+ORDERING = (r"発注手続|注文手続|ordering process|in the process of ordering|"
+            r"\bordering(?: of [^.;!?]{1,42}?)? (?:is |was )?(?:in progress|under ?way)\b")
+FUTURE_ORDER = (r"発注予定|注文する予定|will order|plans? to order|to place an order|"
+                r"\borders?\b[^.;!?]{0,36}?\b(?:will|would|shall|yet to|expected to|scheduled to|due to|"
+                r"planned to|remain to|are to|is to) be placed\b")
+
 STAGES=[
  ("中止・撤回",r"キャンセル|中止|撤回|cancel+ed|withdrawn|abandoned"),
  ("延期",r"延期|先送り|postpon|delay|defer"),
  ("計画変更",r"計画変更|revised plan|縮小"),
- ("発注手続中",r"発注手続|注文手続|ordering process|in the process of ordering"),
- ("発注予定",r"発注予定|注文する予定|will order|plans? to order|to place an order"),
+ ("発注手続中",ORDERING),
+ ("発注予定",FUTURE_ORDER),
  ("商業稼働",r"商業生産開始|commercial production (?:has )?(?:begun|started)"),
  ("試運転",r"試運転開始|commissioning (?:has )?started"),
  ("据付",r"据付工事|installation underway"),
@@ -141,7 +147,7 @@ STAGES=[
  ("起工式",r"起工式|groundbreaking|broke ground"),
  ("着工",r"着工した|建設開始|construction (?:has )?(?:begun|started)"),
  ("受注",r"受注した|受注済|won (?:an? )?(?:contract|order)|received an order"),
- ("発注",r"発注済|発注した|注文済|has contracted|placed an order|orders?.{0,55}(?:been )?placed|\bordered\b|awarded .{0,30}contracts?"),
+ ("発注",r"発注済|発注した|注文済|has contracted|placed an order|\borders?\b[^;.!?]{0,55}\bplaced\b|\bordered\b|awarded .{0,30}contracts?"),
  ("取締役会承認",r"取締役会.{0,10}承認|board approved"),
  ("投資決定",r"投資決定|final investment decision"),
  ("更新",r"設備.{0,5}更新|revamp"),
@@ -223,7 +229,7 @@ def scan(db,questions,now,master):
     tests={k:(compile_query(z),matcher(questions[k][2].split("/")),matcher(questions[k][3].split("/"))) for k,z in plans.items()}
     refs=db.execute("""SELECT uid,version,published,url,locator,title,body,note FROM rq_source
                       WHERE rowid IN (SELECT max(rowid) FROM rq_source GROUP BY uid)""").fetchall()
-    config=encode([questions,plans,CONCEPTS,[(r[0],r[1]) for r in refs],references,"20.2"])
+    config=encode([questions,plans,CONCEPTS,[(r[0],r[1]) for r in refs],references,"20.3"])
     version=key_for(config)
     last=db.execute("SELECT version,at FROM rq_log ORDER BY at DESC LIMIT 1").fetchone()
     stamp=now.timestamp()

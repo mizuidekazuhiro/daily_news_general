@@ -61,3 +61,19 @@ def test_release_with_two_distinct_amounts():
     assert r["capacity"]==["2.1 million tonnes per annum","3.7 MTPA"]
     assert r["schedule"]==[{"unit":1,"target":"mid 2032"}]
     assert r["review"]
+
+
+@pytest.mark.parametrize("statement, expected, label", [
+    ("equipment ordering is in progress", "ordering", "発注手続中"),
+    ("Ordering of the machinery is underway", "ordering", "発注手続中"),
+    ("equipment orders will be placed next year", "plan", "発注予定"),
+    ("the order is yet to be placed", "plan", "発注予定"),
+    ("orders have been placed", "order", "発注"),
+    ("equipment ordering is not in progress", "review", "否定・条件要確認"),
+    ("発注手続き中", "ordering", "発注手続中"),
+])
+def test_procurement_status_shared_by_passages_and_specs(statement, expected, label):
+    from src.intelligence_watch_inquiry import stages
+    text = "At North 1 MTPA industrial press project, " + statement + "."
+    assert run(unit(text), issuer="Vendor A")[0]["stage"] == expected
+    assert stages(text) == [label]
