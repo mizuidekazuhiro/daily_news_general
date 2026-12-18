@@ -73,3 +73,24 @@ def test_supplement_uses_other_subjects_without_erasing_sources():
     assert not extra and len(top)==1 and top[0]["related"]==["b"]
     assert "related" not in first
     assert not picks([dict(first,title="新商品開発賞の受賞")])[0]
+
+def test_operating_risks_rescue_and_stop():
+    import sqlite3
+    import json
+    from src.intelligence_watch_platform import retain_operating_risks
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+          CREATE TABLE selection(uid,info,revision,selected,directive,updated);
+          CREATE TABLE archive(uid,doc,dirty);
+          CREATE TABLE selection_queue(uid);
+          CREATE TABLE selection_log(uid,revision,stamp,selected,reason,score);
+          INSERT INTO selection_queue VALUES(4);""")
+        for i in range(6):
+            x=dict(terms=["plant","risk"] if i!=5 else ["risk"],
+                   reason="STOP" if i==1 else "WEAK",score=7,paths=[])
+            db.execute("INSERT INTO selection VALUES(?,?,1,?,NULL,0)",(i,json.dumps(x),int(i==2)))
+            db.execute("INSERT INTO archive VALUES(?,?,?)",(i,'{}',int(i==3)))
+        assert retain_operating_risks(db)==[0]
+        assert retain_operating_risks(db)==[]
+        assert db.execute("SELECT uid FROM selection WHERE directive='review'").fetchall()==[(0,)]
+        assert db.execute("SELECT count(*) FROM selection_log").fetchone()[0]==1

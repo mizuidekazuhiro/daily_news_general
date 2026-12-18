@@ -158,3 +158,32 @@ def retain(db,engine,today):
         db.execute("UPDATE selection SET selected=1,info=?,directive='review' WHERE uid=?",(encode(x),uid))
         db.execute("INSERT INTO selection_log VALUES(?,?,?,?,?,?)",(uid,rev,time.time(),1,x["reason"],x["score"]))
 
+
+def retain_operating_risks(db):
+    """A facility disruption needs review even outside known sectors.
+
+    Keep the original score and the full selection log. No new entity,
+    project, quantity or fact is inferred from these document-level signals.
+    The caller owns the transaction, as for the preview rescue route.
+    """
+    import re
+    pending=db.execute("""SELECT s.uid,s.info,s.revision,json_extract(a.doc,'$.title')
+        FROM selection s JOIN archive a USING(uid)
+        WHERE NOT s.selected AND NOT a.dirty AND instr(s.info,'"plant"')
+        AND NOT EXISTS (SELECT 1 FROM selection_queue q WHERE q.uid=s.uid)""").fetchall()
+    rescued=[]
+    for uid,raw,revision,title in pending:
+        x=json.loads(raw)
+        terms=set(x.get("terms",()))
+        if x.get("reason")!="WEAK" or "plant" not in terms:
+            continue
+        if "risk" not in terms and not re.search(r"閉鎖|生産移管|shutdown|plant closing",title or "",re.I):
+            continue
+        x.update(selected=True,reason="OPERATING_RISK_REVIEW",review=True,provisional=True,
+                 paths=sorted(set(x["paths"])|{"R05"}))
+        db.execute("UPDATE selection SET selected=1,info=?,directive='review',updated=? WHERE uid=?",
+                   (encode(x),time.time(),uid))
+        db.execute("INSERT INTO selection_log VALUES(?,?,?,?,?,?)",
+                   (uid,revision,time.time(),1,x["reason"],x["score"]))
+        rescued.append(uid)
+    return rescued

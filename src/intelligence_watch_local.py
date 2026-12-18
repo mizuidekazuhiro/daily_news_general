@@ -367,6 +367,7 @@ def run(root, reader, owner, db, stats, now):
         if owner.get("platform"):
             with transaction(db):
                 platform.retain(db,engine,day)
+                stats["selection"]["operating_review"]=len(platform.retain_operating_risks(db))
             stats["platform"]=platform.status(db,day)
         if stats["selection"]["pending"]:
             stats["alerts"].append("selection_pending")
