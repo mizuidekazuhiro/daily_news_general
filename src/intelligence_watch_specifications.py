@@ -116,7 +116,11 @@ def extract_specs(units, *, company, site, aliases=(), other_sites=(), competito
             record["scope"] = "multiple"
             continue
         variants = re.sub(r"\s*&\s*", " and ", _CAP.sub(lambda m:m[0]+" ",text))
-        record["products"] = [term for term, pattern in product_phrases if pattern.search(variants)]
+        # "A and B equipment" supports A equipment as a candidate within this
+        # block only. Do not bridge another sentence, facility or page.
+        coordinated = re.sub(r"\s+and\s+[a-zA-Z-]+\s+", " ", variants, flags=re.I)
+        record["products"] = [term for term, pattern in product_phrases
+                              if pattern.search(variants) or pattern.search(coordinated)]
         record["stage"] = _stage(text)
         if record["stage"] in ("cancellation_review","delay_review","review"):
             continue

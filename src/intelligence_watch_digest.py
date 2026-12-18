@@ -100,11 +100,12 @@ def values(db,public,policy):
                 others={s for _,sites,_ in targets.values() for s in sites}-set(places)
                 for site in places:
                     for x in extract_specs(units,company=company,site=site,issuer=company,aliases=names,
-                                           other_sites=others,products=products):
+                                           other_sites=others,products=[*products,*plans[q]["weak"][2]]):
                         if x["scope"]!="local":
                             continue
                         lines=" ".join(u["text"] for u in units[x["start"]:x["end"]+1])
-                        if not any(t.search(norm(lines)) for t in [matcher(products),matcher(plans[q]["weak"][2])]):
+                        related=plans[q]["weak"][2]
+                        if not x["products"] and not any(t.search(norm(lines)) for t in [matcher(products),matcher(related)]):
                             continue
                         if x["capacity"] or x["schedule"] or x["stage"] not in ("unknown","review"):
                             specs[q].append(dict(x,source=link,version=rev))

@@ -83,3 +83,17 @@ def test_procurement_status_shared_by_passages_and_specs(statement, expected, la
     text = "At North 1 MTPA industrial press project, " + statement + "."
     assert run(unit(text), issuer="Vendor A")[0]["stage"] == expected
     assert stages(text) == [label]
+
+
+@pytest.mark.parametrize("line, matches", [
+    ("Industrialpress in North", True),
+    ("2.5mtpaIndustrial and hydraulic press at North", True),
+    ("Industrial & hydraulic press", True),
+    ("A nonindustrialpress at North", False),
+    ("Industrial; hydraulic press", False),
+    ("Industrial and hydraulic equipment. Another press", False),
+    ("Industrial company at one site and hydraulic press elsewhere", False),
+])
+def test_bounded_product_phrase(line, matches):
+    row, = run(unit(line+" at North"), issuer="Vendor A")
+    assert bool(row["products"]) is matches
