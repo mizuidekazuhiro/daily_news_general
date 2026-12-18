@@ -1,0 +1,143 @@
+{
+  "capital":{"terms":["設備投資","事業投資","新規投資","投資","investment","capex","capital expenditure","investasi","đầu tư"]},
+  "viet":{"terms":["ベトナム","Vietnam","Viet Nam","Việt Nam","Vietnamese"]},
+  "regional-se":{"terms":["東南アジア","ASEAN","Southeast Asia"]},
+  "power-storage":{"terms":["蓄電池","battery storage","batteries","energy storage"]},
+  "food":{"terms":["食品","food","食品業界"]},
+  "transfer":{"terms":["価格転嫁","price pass through","cost pass through"]},
+  "trade":{"terms":["トレーディング","貿易","trading"]},
+  "import":{"terms":["輸入","imports","import"]},
+  "export":{"terms":["輸出","exports","export"]},
+  "ytd":{"terms":["年初来","year to date"]},
+  "binder": {"terms":["セメント","cement","semen portland","xi măng","semen","セメントメーカー"]},
+  "construction-input": {"terms":["建設資材","建材","building materials","construction materials"]},
+  "renewables": {"terms":["再生可能エネルギー","再エネ","renewable energy"]},
+  "datacentre": {"terms":["データセンター","data center","data centre","datacenter"]},
+  "recovery": {"terms":["リサイクル","再資源化","recycling","resource recovery"]},
+  "freight": {"terms":["物流","logistics","freight"]},
+  "archipelago": {"terms":["インドネシア","indonesia","indonesian"]},
+  "region-me": {"terms":["中東","middle east","GCC"]},
+  "region-eu": {"terms":["欧州","ヨーロッパ","europe","european"]},
+  "region-us": {"terms":["米国","アメリカ","United States","USA","U.S."]},
+  "sections": {
+    "terms": [
+      "形鋼",
+      "型鋼",
+      "steel sections",
+      "structural sections",
+      "heavy structural shapes",
+      "rolled sections",
+      "parallel flange sections",
+      "heavy beams",
+      "wide flange beams",
+      "H beam",
+      "I beam",
+      "H形鋼",
+      "H型鋼",
+      "大型形鋼",
+      "外法一定H形鋼",
+      "perfiles estructurales",
+      "เหล็กรูปพรรณ"
+    ],
+    "related": [
+      "section-line"
+    ],
+    "weak": [
+      "sections",
+      "beams",
+      "structural steel",
+      "universal mill"
+    ]
+  },
+  "section-line": {
+    "terms": [
+      "structural mill",
+      "structural steel mill",
+      "section mill",
+      "sections mill",
+      "universal beam mill",
+      "heavy section mill",
+      "heavy structural mill",
+      "rail and section mill",
+      "rail and heavy structure mill",
+      "beam mill",
+      "形鋼圧延設備",
+      "レール・形鋼兼用ミル"
+    ],
+    "parent": "rolling",
+    "related": [
+      "sections"
+    ],
+    "weak": [
+      "universal mill",
+      "rolling mill",
+      "圧延機"
+    ]
+  },
+  "rolling": {
+    "terms": [
+      "rolling mill",
+      "圧延設備"
+    ]
+  },
+  "furnace": {
+    "terms": [
+      "electric arc furnace",
+      "EAF",
+      "電炉",
+      "電気炉"
+    ]
+  },
+  "casting": {
+    "terms": [
+      "continuous caster",
+      "連鋳機",
+      "連続鋳造機"
+    ],
+    "weak": [
+      "beam blank",
+      "bloom"
+    ]
+  },
+  "sheet-pile": {
+    "terms": [
+      "鋼矢板",
+      "sheet pile",
+      "steel piling"
+    ]
+  },
+  "orders": {
+    "terms": [
+      "発注先",
+      "設備発注",
+      "受注",
+      "発注",
+      "契約",
+      "equipment order"
+    ]
+  },
+  "start": {
+    "terms": [
+      "稼働予定",
+      "試運転",
+      "商業生産",
+      "commissioning"
+    ]
+  },
+  "civil": {
+    "terms": [
+      "土木工事",
+      "着工",
+      "工事開始",
+      "建設開始"
+    ]
+  },
+  "spec": {
+    "terms": [
+      "規格",
+      "設備仕様",
+      "サイズ",
+      "単重"
+    ]
+  }
+}

@@ -922,7 +922,7 @@ def backlog(notion, inbox, articles, existing, limit, body_chars):
                         importance_score=_prop_number(props, "Importance Score" if daily else "ImportanceScore"),
                         body=body)
             from src.intelligence_processing import filter_intelligence_entry_candidates
-            if (delivery.followup(notion, a)
+            if (row["reason"] == "watch_followup" or delivery.followup(notion, a)
                     or filter_intelligence_entry_candidates([a], _env_float("INTELLIGENCE_MIN_IMPORTANCE_SCORE", 4.0))):
                 selected.append(a)
             else:

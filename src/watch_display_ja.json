@@ -1,0 +1,8 @@
+{
+  "steel": "鋼材", "aluminium": "アルミニウム", "cement": "セメント", "copper": "銅",
+  "India": "インド", "Indonesia": "インドネシア", "Japan": "日本", "Vietnam": "ベトナム",
+  "China": "中国", "United States": "米国", "South Korea": "韓国", "Brazil": "ブラジル",
+  "U.S. Steel": "USスチール", "Gary Works": "ゲーリー製鉄所",
+  "RH degasser": "RH脱ガス設備", "vacuum degasser": "真空脱ガス設備",
+  "blast furnace": "高炉", "electric arc furnace": "電気炉"
+}
