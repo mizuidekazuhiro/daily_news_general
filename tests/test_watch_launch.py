@@ -54,3 +54,13 @@ def test_reversals_not_buried():
              topic=[],project=False,deal=False,discovery=False,risk=False,weights={},title="新規設備を延期")
     assert picks([row])[0]==[row]
     assert not picks([dict(row,label="過去資料")])[0]
+
+def test_original_link_survives_regrouping():
+    from src.intelligence_watch_digest import attach_originals
+    class API:
+        def send(self,path):
+            return {"id":path.split("/")[1],"properties":{"URL":{"url":"https://example.org/news/item"}}}
+    row=dict(uid="a"*32,group="g",key="1",news=True,label="当日公表",score=1,owners=[],
+             topic=[],project=False,deal=False,discovery=False,risk=False,weights={},title="新規設備を延期")
+    attach_originals(API(),[row])
+    assert picks([row])[0][0]["original"]=="https://example.org/news/item"

@@ -529,6 +529,24 @@ def propose(api,area,cfg,live,rows,day):
         return
 
 
+def attach_originals(api,rows):
+    # picks() returns display copies with grouped references. Persist on the
+    # source rows so recomputing the layout and resuming an edition agree.
+    by_id={row["uid"]:row for row in rows}
+    from src.intelligence_watch_brief import picks
+    for row in picks(rows)[0]:
+        try:
+            page=api.send("pages/"+str(UUID(row["uid"])))
+        except RuntimeError as exc:
+            if str(exc).startswith(("Notion 404","Notion 403")):
+                continue
+            raise
+        source=(page.get("properties",{}).get("URL") or {}).get("url")
+        if (page.get("id")==str(UUID(row["uid"])) and isinstance(source,str)
+                and re.fullmatch(r"https://[a-zA-Z0-9.-]+/[^\s?#]{1,1600}",source)):
+            by_id[row["uid"]]["original"]=source
+
+
 def run(api,area,cfg,db,public,day,now):
     path=area/"delivery.json"
     log=read(path,{})
@@ -552,18 +570,7 @@ def run(api,area,cfg,db,public,day,now):
                          WHERE uid=? AND b.edited IS json_extract(a.doc,'$.edited')""",(row["uid"],)).fetchone()
             if body and body[0]:
                 row["chart"]=comparable(body[0],row["day"] or "日付不明")
-    from src.intelligence_watch_brief import picks
-    for row in picks(rows)[0]:
-        try:
-            page=api.send("pages/"+str(UUID(row["uid"])))
-        except RuntimeError as exc:
-            if str(exc).startswith(("Notion 404","Notion 403")):
-                continue
-            raise
-        source=(page.get("properties",{}).get("URL") or {}).get("url")
-        if (page.get("id")==str(UUID(row["uid"])) and isinstance(source,str)
-                and re.fullmatch(r"https://[a-zA-Z0-9.-]+/[^\s?#]{1,1600}",source)):
-            row["original"]=source
+    attach_originals(api,rows)
     edition=signature(["brief-v1",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
     if same and log.get("edition")==edition:
         ptr=read(area/"pointer.json")
