@@ -410,6 +410,9 @@ def run(root, reader, owner, db, stats, now):
             update(db,reader.request,owner,now,stats,{
                 "entity":{r["id"]:r for r in cfg.raw["entities"]},
                 "project":{r["id"]:r for r in originals}})
+            from src.intelligence_watch_reading import basic_review
+            with transaction(db):
+                stats["basic"]=basic_review(db,now.timestamp())
             from src.intelligence_watch_inquiry import report
             content=report(db)
             if content:

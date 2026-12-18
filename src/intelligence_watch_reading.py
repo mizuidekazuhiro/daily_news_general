@@ -71,6 +71,8 @@ def extract(body):
         tags = labels(line)
         nums = list(quantities(line))
         change = next((v for v,p in STAGES if re.search(p,line,re.I)),"UNKNOWN")
+        if change!="UNKNOWN" and re.search(r"\b(?:not|never|denies|denied|avoided|averted|no plans?)\b.{0,40}(?:cancel|delay|postpon|suspend|order|commission)|(?:中止|撤回|延期|停止|発注)(?:は|を)?(?:せず|しない|していない|回避|否定)",line,re.I):
+            change="UNKNOWN"
         if tags or nums or change!="UNKNOWN":
             yield dict(paragraph=i,hash=DIGEST(line),terms=tags,values=nums,stage=change)
 
@@ -152,8 +154,17 @@ def annotate(db,projects,cards,platform=False):
     else:
         rows = db.execute("""SELECT a.uid,a.doc,a.result,b.hash FROM archive a JOIN candidates USING(uid)
              LEFT JOIN body_store b USING(uid) WHERE dirty=0 ORDER BY json_extract(doc,'$.published'),a.uid""").fetchall()
+    if platform:
+        from itertools import chain
+        extra=db.execute("""SELECT a.uid,a.doc,NULL,b.hash FROM archive a JOIN body_store b USING(uid)
+             LEFT JOIN platform_intake i USING(uid) WHERE i.uid IS NULL AND a.dirty=0
+             AND b.quality='FULL_TEXT_VERIFIED' AND b.clean<>'' AND b.edited IS json_extract(a.doc,'$.edited')""")
+        rows=chain(rows,extra)
     for uid,doc,v,h in rows:
-        if platform:
+        independent=platform and v is None
+        if independent:
+            v=json.dumps({"links":[],"early":False,"decision":"observe"})
+        if platform and not independent:
             v=decision(v)
         a,r = enriched(db,json.loads(doc)),json.loads(v)
         provisional=not r["links"] and bool(r.get("comparison"))
@@ -178,9 +189,87 @@ def annotate(db,projects,cards,platform=False):
             info.update(tentative=True,note="案件同一性未確認の仮比較。"+info["note"])
         # Human-reviewed summaries expire on body or project change.
         card = cards.get(uid)
-        if card and h and DIGEST(a["text"])==h and card["hash"]==h and card["project"]==pid and card["date"]==date and (
+        if card and a["text"].strip() and h and DIGEST(a["text"])==h and card["hash"]==h and card["project"]==pid and card["date"]==date and (
                 not pid or card.get("asof")==projects[pid]["updated"]):
             info.update(note=card["note"],level=card["level"],checked=True)
         db.execute("INSERT OR REPLACE INTO reading VALUES(?,?,?)",
                    (uid,h,json.dumps(info,ensure_ascii=False)))
         db.execute("INSERT OR REPLACE INTO reading_cache VALUES(?,?)",(uid,signature))
+
+
+# Basic observations are not adjudicated claims. Keep revisions for audit.
+BASIC = {
+    "organization": r"\b[A-Z][\w&.-]+(?: [A-Z][\w&.-]+){0,4} (?:Corp\.?|Corporation|Co\.|Ltd\.?|Group|Inc\.)|[一-龥ァ-ヴー]{2,18}株式会社",
+    "site": r"(?<!\w)[\w.-]{2,18}(?:工場|製鉄所|事業所|県|州)|\b[A-Z][\w.-]+ (?:Works|Plant|Mill|Township)\b",
+    "period": r"20\d\d年(?:\d{1,2}月)?|(?:Q[1-4] )?FY ?\d{2,4}\b|\b20\d\d[-/]\d{1,2}\b",
+    "commercial": r"\b(?:signed|approved|withdrew|withdrawn|postponed|cancelled|shutdown|acquisition|contract|agreement|partnership|expansion|joint venture|orders?|sales|prices?|shipments?)\b|提携|協業|撤回|契約|停止|延期|中止|再開|値上げ|価格|事業売却|変更|増設|着工|稼働",
+    "quantified": r"(?:\d[\d,.]*\s*(?:(?:trillion|billion|million)\s+(?:won|yen|euros?|dollars?)|(?:MWh|GWh|MW|GW)(?![a-z])|台|棟|基|平方メートル|トン|万円|万ドル))",
+    "caveat": r"撤回|否定|中止せず|見送り|回避|\b(?:denied|denies|avoid\w*|avert\w*|not|rumou?r|unconfirmed|no plans)\b",
+}
+PATTERNS = {k:re.compile(v,0 if k in ("site","organization") else re.I) for k,v in BASIC.items()}
+
+
+def mentions(body,concepts):
+    hits={}
+    for i,line in enumerate(body.splitlines(),1):
+        for name,pattern in PATTERNS.items():
+            for m in pattern.finditer(line):
+                hits.setdefault(name,{}).setdefault(m[0],i)
+        for label,pattern in concepts:
+            if pattern.search(line):
+                hits.setdefault("concept",{}).setdefault(label,i)
+    return hits
+
+
+def basic_review(db,stamp):
+    """Run after matching. Never require a watch flag or a selection score."""
+    db.execute("""CREATE TABLE IF NOT EXISTS body_review(
+        uid TEXT, signature TEXT, body_hash TEXT, at REAL, result TEXT,
+        PRIMARY KEY(uid,signature))""")
+    db.execute("CREATE TABLE IF NOT EXISTS current_body_review(uid TEXT PRIMARY KEY,signature TEXT)")
+    root=Path(__file__).parent
+    data=(root/"watch_concepts.json").read_text("utf8")
+    policy=DIGEST(data+Path(__file__).read_text("utf8")+(root/"watch_terms.json").read_text("utf8"))
+    def term(v):
+        return (r"(?<![a-z0-9])"+re.escape(v)+r"(?![a-z0-9])") if v.isascii() else re.escape(v)
+    concepts=[(v["terms"][0],re.compile("|".join(term(w) for w in v["terms"] if w),re.I))
+              for v in json.loads(data).values() if v.get("terms")]
+    topics={}
+    ready=db.execute("SELECT 1 FROM sqlite_master WHERE name='rq_hit'").fetchone() is not None
+    if ready:
+        for uid,topic in db.execute("SELECT uid,topic FROM rq_hit ORDER BY topic"):
+            topics.setdefault(uid,[]).append(topic)
+    counts={"processed":0,"current":0,"detailed":0,"empty":0}
+    sql="""SELECT b.uid,b.hash,b.clean,b.quality,s.info,s.revision,r.hash,r.detail
+        FROM body_store b JOIN archive a USING(uid)
+        LEFT JOIN selection s USING(uid) LEFT JOIN reading r USING(uid)
+        WHERE b.clean<>'' AND b.edited IS json_extract(a.doc,'$.edited') AND a.dirty=0"""
+    for uid,h,body,quality,raw,rev,rh,detail in db.execute(sql):
+        if DIGEST(body)!=h:
+            # Retain earlier observations, but never point at an invalid revision.
+            db.execute("DELETE FROM current_body_review WHERE uid=?", (uid,))
+            counts["hash_mismatch"]=counts.get("hash_mismatch",0)+1
+            continue
+        links=topics.get(uid,[])
+        key=DIGEST(json.dumps([policy,h,quality,raw,rev,rh,detail,links,ready]))
+        old=db.execute("SELECT result FROM body_review WHERE uid=? AND signature=?",(uid,key)).fetchone()
+        if old:
+            result=json.loads(old[0])
+        else:
+            info=json.loads(raw or "{}")
+            fragments=list(extract(body))
+            hits=mentions(body,concepts)
+            substantive=any(f["terms"] or f["stage"]!="UNKNOWN" or any(n["unit"]!="年" for n in f["values"]) for f in fragments)
+            found=bool(fragments or hits)
+            result=dict(policy=policy,revision=rev,quality=quality,entities=info.get("entities",[]),
+                        projects=info.get("projects",[]),topics=links,topics_available=ready,paths=info.get("paths",[]),
+                        observations=fragments,mentions=hits,discovery=bool(hits.get("commercial") or hits.get("quantified")),
+                        substantive=substantive,extracted=found,formal=False)
+            db.execute("INSERT INTO body_review VALUES(?,?,?,?,?)",
+                       (uid,key,h,stamp,json.dumps(result,ensure_ascii=False)))
+            counts["processed"]+=1
+        db.execute("INSERT OR REPLACE INTO current_body_review VALUES(?,?)",(uid,key))
+        counts["current"]+=1
+        counts["empty"]+=int(not result["extracted"])
+        counts["detailed"]+=int(bool(rh==h and detail and json.loads(detail)["level"]>=2))
+    return counts

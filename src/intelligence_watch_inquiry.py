@@ -217,8 +217,95 @@ def locate(lines,tests,pro,con):
             status+=stage
             numbers+=re.findall(r"\d+(?:[.,]\d+)*\s*(?:mtpa|mtpy|mm|kg|万トン|億円|年|%)|fy\d+",s)
         terms+=re.findall(r"\b[a-z]+ [a-z]+ (?:mill|caster|furnace|line)\b",s)
-    return dict(method=spans[0][0],stage=sorted(set(status)),numbers=sorted(set(numbers)),
-                terms=sorted(set(terms)),evidence=evidence,weak=not any(m=="line" and z for m,n,s,z in spans))
+    # A strong statement in the body outranks an earlier adjacent match
+    # constructed from the headline. Keep every original position.
+    direct=any(m=="line" and z for m,n,s,z in spans)
+    return dict(method="line" if direct else spans[0][0],stage=sorted(set(status)),numbers=sorted(set(numbers)),
+                terms=sorted(set(terms)),evidence=evidence,weak=not direct)
+
+
+# These terms expand retrieval only. The direct-evidence gates in watch_intents
+# continue to require the more specific original claim and product context.
+LEAD_CUES = {
+    "価格転嫁": r"販価|値上げ|値下げ|価格改定|建値|成約単価|契約価格|販売価格|円(?:上げ|引き上げ)|原材料費|原価上昇|價格|調漲|selling price|price (?:hike|rise|increase|cut)|cost inflation",
+    "需要動向": r"受注残|受注増|着工|建設許可|再申請|延期|公共工事|港湾工事|河川改修|復旧工事|出荷|backlog|building permits?|construction starts?|groundbreaking|postponed|cancelled|withdrawal|power supply",
+    "供給余力": r"国内販売|生産量|出荷|在庫|仕向地|輸出先|設備休止|国内消費|domestic sales|output|inventory|utilisation|exports?",
+    "協業": r"株主|資本参加|資本政策|合弁|借入|業務提携|shareholders?|net debt|equity stake|strategic alliance|\bjv\b",
+    "取引機会": r"通商|関税|運賃|着値|納期|tariffs?|freight rates?|lead time",
+    "投資": r"設備能力|稼働率|資金調達|国内販売|plant capacity|financing|utili[sz]ation",
+    "物流実績": r"輸送実績|輸送トン|貨物量|積載率|欠航|tonnage|cargo traffic",
+    "貿易量": r"関税|輸入規制|輸出規制|輸入枠|trade restrictions?|duties|tariffs?",
+    "個別調査": r"進出|拠点開設|参入|業績|契約|新設|opening|launch|expansion|market entry",
+}
+
+
+def lead_rules(plans, master, questions=None):
+    intents=json.loads(Path(__file__).with_name("watch_intents.json").read_text("utf8"))
+    rules={}
+    for k,plan in plans.items():
+        _,intent,cue,need=next(row for row in intents if re.search(row[0],plan["purpose"]))
+        # Do not use the entire free-form question as an indicator.
+        request=plan.get("next")
+        terms=[norm(s) for s in re.split(r"[、・と／\s]+",request) if len(s)>1] if (
+            request and request not in (plan["purpose"],"検索式を確認")) else []
+        gates=[cue,*map(re.escape,terms)]
+        direct=re.compile("|".join(gates),re.I)
+        if intent in LEAD_CUES:
+            gates.append(LEAD_CUES[intent])
+        groups=plan["groups"]
+        actors=set()
+        if intent=="協業":
+            countries={norm(s) for g in groups for s in g}
+            for row in (master or {}).get("entity",{}).values():
+                name=norm(row.get("Name"))
+                if name and row.get("Status")=="Active" and norm(row.get("Country")) in countries:
+                    actors.add(name)
+        # A missing other group can be recovered as a lead only when a
+        # product or industry term is actually present. A geographic word
+        # such as 'domestic' is not a product. Unknown subjects retain their
+        # existing keyword, scope and all-group retrieval routes.
+        subjects=set()
+        query=questions[k][1] if questions else ""
+        if query.startswith("scope:"):
+            query=json.loads(query[6:])[0]
+        explicit={norm(s) for s in re.split("[+/]",query) if s}
+        for c in plan.get("concepts",[]):
+            if c.startswith("region") or c in ("capital","transfer","trade","import","export","ytd","orders","start","civil","spec","viet","archipelago"):
+                continue
+            terms={norm(s) for s in CONCEPTS[c]["terms"]}
+            if any(terms.intersection(map(norm,g)) for g in groups):
+                subjects.update((terms & explicit) or terms)
+        # Scope groups that do not express an indicator constrain new leads,
+        # not the established wider recall routes.
+        scope=[]
+        gate=re.compile("|".join(gates),re.I)
+        for group in groups:
+            if subjects.intersection(map(norm,group)):
+                continue
+            if any(gate.search(norm(s)) for s in group):
+                continue
+            scope.append(matcher(group))
+        # Literal prefilter mirrors matcher() singular / plural behavior.
+        seeds=tuple(sorted({s.rstrip("s") for s in subjects}|actors))
+        rules[k]=(need,gate,matcher(subjects),sorted(actors),matcher(actors),scope,seeds,direct)
+    return rules
+
+
+def lead_word(rule,text,title):
+    """Return acquisition signals, never claim text. Avoid combining distant cards."""
+    _,gate,subject,actors,actor,scope,_,_=rule
+    if actors and actor.search(title):
+        match=gate.search(title)
+        if match:
+            return "企業別資料・"+match[0]
+    for anchor in subject.finditer(text):
+        excerpt=text[max(0,anchor.start()-120):anchor.end()+120]
+        if not all(t.search(excerpt) for t in scope):
+            continue
+        match=gate.search(excerpt)
+        if match:
+            return match[0]
+    return ""
 
 
 def scan(db,questions,now,master):
@@ -235,7 +322,9 @@ def scan(db,questions,now,master):
     tests={k:(compile_query(z),matcher(questions[k][2].split("/")),matcher(questions[k][3].split("/"))) for k,z in plans.items()}
     refs=db.execute("""SELECT uid,version,published,url,locator,title,body,note FROM rq_source
                       WHERE rowid IN (SELECT max(rowid) FROM rq_source GROUP BY uid)""").fetchall()
-    config=encode([questions,plans,CONCEPTS,[(r[0],r[1]) for r in refs],references,"20.3"])
+    rules=lead_rules(plans,master,questions)
+    policy={k:[r[1].pattern,r[3]] for k,r in rules.items()}
+    config=encode([questions,plans,CONCEPTS,[(r[0],r[1]) for r in refs],references,"102.2",policy])
     version=key_for(config)
     last=db.execute("SELECT version,at FROM rq_log ORDER BY at DESC LIMIT 1").fetchone()
     stamp=now.timestamp()
@@ -263,6 +352,7 @@ def scan(db,questions,now,master):
     extra_words={k:tuple(norm(s) for s in z["keywords"]) for k,z in plans.items()}
     extra={k:matcher(z["keywords"]) for k,z in plans.items() if z["keywords"]}
     filters={k:matcher(z["exclude"]) for k,z in plans.items() if z["exclude"]}
+    lead_seeds={k:r[6] for k,r in rules.items() if r[6]}
     partial_scan=set()
     def visit(uid,rev,day,title,body,preview,meta,same=False):
         seen.add(uid)
@@ -273,6 +363,7 @@ def scan(db,questions,now,master):
         from src.intelligence_watch_bounds import preview_text
         hint=norm(preview_text(preview)) if not body else ""
         text=joined+" "+hint
+        lead_text=joined+" "+re.split(r"購読料|購読申込|会員登録|monthly subscription",hint,1)[0]
         history=references.get(uid,[])
         rank=0
         for k,keys in seeds.items():
@@ -295,6 +386,15 @@ def scan(db,questions,now,master):
                     if locate([norm(context)],*tests[k]):
                         hit=dict(method="existing-source",project=pid,weak=True,stage=[],numbers=[],terms=[],evidence=[])
                         break
+            # Search all stored articles, including unselected sources. A
+            # nearby signal or a registered issuer's own transaction is a
+            # retrieval lead only and cannot award factual status.
+            if not meta and k in lead_seeds and any(t in lead_text for t in lead_seeds[k]):
+                signal=lead_word(rules[k],lead_text,lines[0])
+                if signal:
+                    if not hit:
+                        hit=dict(method="lead",weak=True,stage=[],numbers=[],terms=[],evidence=[])
+                    hit["lead"]=signal
             if not hit:
                 continue
             if k in filters and filters[k].search(text):
@@ -392,15 +492,18 @@ def followups(db,plans,hits,now):
     table=lambda n: db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(n,)).fetchone()
     if not table("body_queue") or not table("selection"):
         return {}
-    intents=json.loads(Path(__file__).with_name("watch_intents.json").read_text("utf8"))
+    rules=lead_rules(plans,None)
     db.execute("""CREATE TABLE IF NOT EXISTS rq_followup(
         topic TEXT,uid TEXT,need TEXT,matched TEXT,rank INTEGER,created REAL,
         PRIMARY KEY(topic,uid))""")
+    # The queue is keyed by topic, while priority restoration looks up each
+    # article across all topics. Avoid rescanning the whole ledger per lead.
+    db.execute("CREATE INDEX IF NOT EXISTS followup_by_article ON rq_followup(uid,rank)")
+    db.execute("CREATE INDEX IF NOT EXISTS hits_by_article ON rq_hit(uid)")
     todo={}
     for topic,plan in plans.items():
-        _,_,cue,need=next(row for row in intents if re.search(row[0],plan['purpose']))
-        terms=[s for s in re.split(r"[、・と／\s]+",plan.get("next") or "") if len(s)>1]
-        pattern=re.compile("|".join([cue,*map(re.escape,terms)]),re.I)
+        rule=rules[topic]
+        need,pattern=rule[0],rule[7] if rule[6] else rule[1]
         for uid,hit in hits[topic].items():
             if hit.get("url") or hit.get("method")=="excluded":
                 continue
@@ -411,10 +514,13 @@ def followups(db,plans,hits,now):
                 continue
             from src.intelligence_watch_bounds import preview_text
             evidence=norm((row[0] or "")+" "+preview_text(row[1]))
-            match=pattern.search(evidence)
+            # A generic primary keyword alone (e.g. “domestic”) must not
+            # move unrelated candidates ahead of specific material.
+            match=pattern.search(evidence) if hit.get("method") not in ("keyword","partial","lead") else None
+            word=hit.get("lead") or (match[0] if match else "")
             # Weak routes are acquisition leads. They cannot become factual support here.
-            score=1+int(not hit["weak"])+2*bool(match)+int(plan.get("priority")=="高")
-            todo[topic,uid]=(need,match[0] if match else "",score)
+            score=1+int(not hit["weak"])+2*bool(word)+int(plan.get("priority")=="高")
+            todo[topic,uid]=(need,word,score)
     with transaction(db):
         previous={(q,u):t for q,u,t in db.execute("SELECT topic,uid,created FROM rq_followup")}
         db.execute("DELETE FROM rq_followup")

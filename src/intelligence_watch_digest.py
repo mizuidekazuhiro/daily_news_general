@@ -151,7 +151,10 @@ def values(db,public,policy):
             a["followup"]=follow
             a["need"]+="\n"+follow
             if not a["claims"] and not review:
-                a["text"]+="\n"+follow
+                # Keep retrieval counts in the next-check field, outside the short view.
+                a["text"]=a["text"].replace("問いに直接答えられる本文根拠が不足。","").replace("\n不足　","\n未確認　")
+                if trouble:
+                    a["text"]+="\n"+"、".join(sorted(set(trouble)))+"のため最新状況は未確認"
         answers[q]=a
     return stamp,answers,assigned
 
@@ -160,6 +163,7 @@ class Client:
     def __init__(self,key):
         self.headers={"Authorization":"Bearer "+key,"Notion-Version":"2025-09-03"}
         self.calls=0
+        self.http_seconds=0.0
 
     def send(self,path,body=None,method=None,files=None):
         method=method or ("GET" if body is None else "POST")
@@ -167,6 +171,7 @@ class Client:
             self.calls+=1
             time.sleep(.36)
             try:
+                start=time.monotonic()
                 r=requests.request(method,"https://api.notion.com/v1/"+path,headers=self.headers,
                                json=body,files=files,allow_redirects=False,timeout=(8,45))
             except (requests.Timeout,requests.ConnectionError):
@@ -174,6 +179,8 @@ class Client:
                     raise
                 time.sleep(2**i)
                 continue
+            finally:
+                self.http_seconds+=time.monotonic()-start
             if method=="GET" and r.status_code in (502,503,504) and i<2:
                 time.sleep(2**i)
                 continue
@@ -281,7 +288,7 @@ def update_row(api,cfg,pid,row,a,state,day,now):
     token=signature(current)
     from src.intelligence_watch_brief import indicators,change_kind
     scope_changed="indicators" in old and old.get("indicators")!=indicators(a)
-    follow_changed=old.get("followup")!=a.get("followup") or scope_changed
+    follow_changed=old.get("text")!=a["text"] or old.get("followup")!=a.get("followup") or scope_changed
     if not follow_changed and not old.get("pending") and "indicators" in old and old.get("signal")==a["signal"] and old.get("token")==token and (
             row.get("最終調査")==str(day) or not due(row,day)):
         if old.get("changed_on")==str(day):
@@ -456,21 +463,20 @@ def layout(api,cfg,day,now,rows,answers,errors):
     if errors:
         blocks.append(block(rich(f"未照合のテーマ {len(errors)}件。前回の回答を保持。",color="orange")))
     if top:
-        blocks.append(block(rich(headline(top[0]),url(top[0]["uid"]),"blue"),kind="heading_2"))
-        table=[]
-        def add(*cells):
-            table.append(dict(type="table_row",table_row=dict(cells=list(cells))))
-        add(*([rich(x,bold=True)] for x in ("公表","重要な動き・出典","次の確認")))
-        for index,r in enumerate(top):
-            links=[rich("冒頭の報道を確認" if not index else headline(r),url(r["uid"]),"blue",True)]
+        from src.intelligence_watch_brief import story
+        for index,r in enumerate(top,1):
+            field,title,fact,focus=story(r)
+            published=r["day"].replace("-","/")+" 公表" if r.get("day") else "公表日未確認"
+            blocks.append(block(rich(f"{index:02}　"+field,bold=True),rich("　"+published,color="gray")))
+            blocks.append(block(rich(title,bold=True),kind="heading_3"))
+            if fact:
+                blocks.append(block(rich(fact)))
+            links=[rich("次の焦点　",color="green",bold=True),rich(focus),rich("\n保存記事",url(r["uid"]),"blue")]
             if r.get("original"):
-                links.append(rich("　原文",r["original"],"green"))
-            for j,k in enumerate(r.get("other",[])[:3],2):
-                links.append(rich("　出典"+str(j),url(k),"gray"))
-            for j,k in enumerate(r.get("related",[])[:3],1):
-                links.append(rich("　同内容候補 "+str(j),url(k),"gray"))
-            add([rich((r["day"][5:].replace("-","/") if r["day"] else "日付未確認"),color="green")],links,[rich(reason(r))])
-        blocks.append(dict(type="table",table=dict(table_width=3,has_column_header=True,has_row_header=False,children=table)))
+                links.append(rich("　原文",r["original"],"blue"))
+            for k in (r.get("other",[])+r.get("related",[]))[:6]:
+                links.append(rich("　関連報道",url(k),"gray"))
+            blocks.append(block(*links))
     elif not events:
         blocks.append(block(rich("新たに優先表示する変化はありません。")))
     for a in events[:4]:
@@ -487,9 +493,22 @@ def layout(api,cfg,day,now,rows,answers,errors):
     if edits:
         blocks.append(fold("訂正・修正の報道　原文を照合",
                            [block(rich(headline(r),url(r["uid"]),"blue")) for r in edits[:5]]))
-    for i in range(0,min(400,len(extra)),50):
-        blocks.append(fold(f"追加の重要変化　{i+1}～{min(i+50,len(extra))}件目／全{len(extra)}件",
-                           [block(rich(headline(r),url(r["uid"]),"blue")) for r in extra[i:i+50]]))
+    from src.intelligence_watch_brief import section
+    groups=defaultdict(list)
+    budget=300000
+    for r in extra[:400]:
+        cost=500+len(json.dumps([headline(r),reason(r)[:85]]).encode())
+        if cost>budget:
+            break
+        budget-=cost
+        groups[section(r)].append(r)
+    if extra:
+        blocks.append(block(rich(f"ほかの注目記事　{sum(map(len,groups.values()))} / {len(extra)}件"),kind="heading_3"))
+    for name,items in groups.items():
+        for i in range(0,len(items),30):
+            subset=items[i:i+30]
+            blocks.append(fold(name+f"　{len(subset)}件"+(f"　その{i//30+1}" if len(items)>30 else ""),
+                [block(rich(headline(r),url(r["uid"]),"blue"),rich("\n"+reason(r)[:85],color="gray")) for r in subset]))
     older=[r for r in rows if r["news"] and r["uid"] not in shown and r["label"]=="過去資料"
            and (r["project"] or r["risk"] or r["topic"])]
     if older:
@@ -508,26 +527,31 @@ def front(cfg,day,now,pid,rows,answers,errors):
     from src.intelligence_watch_brief import headline,picks,reason,signals
     top,extra=picks(rows)
     events=signals(answers)
-    runs=[rich("MARKET & BUSINESS INTELLIGENCE",color="blue",bold=True),
-          rich(f"\n{day:%Y.%m.%d}　掲載 {now:%H:%M} JST",color="gray")]
+    from src.intelligence_watch_brief import story
+    runs=[rich(f"{day.year}年{day.month}月{day.day}日（{'月火水木金土日'[day.weekday()]}）",bold=True)]
     if cfg.get("asof"):
         runs.append(rich("　記事照合 "+cfg["asof"],color="gray"))
+    runs.append(rich(f"　掲載 {now:%H:%M} JST",color="gray"))
     if errors or cfg.get("warning"):
         runs.append(rich("\n"+(cfg.get("warning") or f"調査未照合 {len(errors)}件。前回回答を保持。"),color="orange",bold=True))
     if not top and not events:
         runs.append(rich("\n\n新たに優先表示する変化はありません。",bold=True))
     for i,r in enumerate(top,1):
-        runs.extend([rich(f"\n\n0{i}　",color="gray",bold=True),
-                     rich(headline(r)[:115],url(r["uid"]),"blue",True),
-                     rich("　"+(r["day"][5:].replace("-","/") if r["day"] else "日付未確認")+" 公表",color="gray"),
-                     rich("\n"+reason(r)[:125])])
+        field,title,facts,focus=story(r)
+        runs.extend([rich(f"\n\n{i:02}　"+field,color="gray",bold=True),
+                     rich("　"+(r["day"][5:].replace("-","/")+" 公表" if r.get("day") else "公表日未確認"),color="gray"),
+                     rich("\n"+title[:155],bold=True)])
+        if facts:
+            runs.append(rich("\n"+facts))
+        runs.extend([rich("\n次の焦点　",color="green",bold=True),rich(focus[:125]),
+                     rich("\n保存記事",url(r["uid"]),"blue")])
         if r.get("original"):
-            runs.append(rich("　原文",r["original"],"green"))
+            runs.append(rich("　原文",r["original"],"blue"))
     for a in events[:2]:
         runs.extend([rich("\n\n"+a["title"],url(a["pid"]),"green",True),rich("\n"+a["change"])])
     if extra:
-        runs.append(rich("\n追加の重要変化　"+str(len(extra))+"件",url(pid),"blue"))
-    runs.extend([rich("\n\n詳細・週次・月次",url(pid),"blue",True),
+        runs.append(rich("\n\n分野別に読む　ほか"+str(len(extra))+"件",url(pid),"blue"))
+    runs.extend([rich("\n\n本日の詳細・期間比較",url(pid),"blue",True),
                  rich("　調査の追加",url(cfg["database"]),"green",True)])
     for name,k in [("企業","companies"),("案件","projects"),("稼働状態","report")]:
         if cfg.get(k):
@@ -585,14 +609,18 @@ def attach_originals(api,rows):
 
 
 def run(api,area,cfg,db,public,day,now):
+    start=time.monotonic()
     path=area/"delivery.json"
     log=read(path,{})
+    if log and not (area/"pointer.json").exists():
+        raise ValueError("missing front ownership")
     same=log.get("day")==str(day)
     if log.get("day","")>str(day):
         raise ValueError("older delivery")
     if same:
         verify(api,log["page"],read(area/log.get("snapshot",str(day)+".json"))["blocks"])
     answers,assigned,changes,errors,live=refresh(api,cfg,area,db,public,day,now)
+    refreshed=time.monotonic()
     base=log.get("base",dict(day=str(day-timedelta(days=1)),known=log.get("known",{}))) if same else dict(day=log.get("day"),known=log.get("known",{}))
     rows=rank(window(db,day,base.get("day")),day,base.get("day"),base.get("known",{}),assigned)
     important={cfg["migrated"].get(pid,{}).get("qid",pid) for pid,r in live.items() if r["優先度"]=="高"}
@@ -609,18 +637,50 @@ def run(api,area,cfg,db,public,day,now):
                 from src.intelligence_watch_brief import MEASURE
                 row["body_measure"]=bool(MEASURE.search(body[0]))
                 row["chart"]=comparable(body[0],row["day"] or "日付不明")
+    ranked=time.monotonic()
     attach_originals(api,rows)
-    edition=signature(["brief-v1.0.1",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
+    edition=signature(["brief-v1.0.2",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
     if same and log.get("edition")==edition:
+        if log.get("archive"):
+            for child,expected in ((log["archive"],cfg["digest"]),(log["page"],log["archive"])):
+                obj=api.send("pages/"+child)
+                if obj["parent"].get("page_id")!=expected or obj.get("archived") or obj.get("in_trash"):
+                    raise ValueError("changed hierarchy")
         ptr=read(area/"pointer.json")
         cur=api.send("blocks/"+ptr["block"])
-        if cur.get("archived") or cur["parent"].get("page_id")!=cfg["digest"] or digest(cur["paragraph"]["rich_text"])!=ptr["last"]:
+        if cur.get("archived") or cur.get("in_trash") or cur.get("has_children") or cur["parent"].get("page_id")!=cfg["digest"] or digest(cur["paragraph"]["rich_text"])!=ptr["last"]:
             raise ValueError("changed front page")
         return dict(day=str(day),page=log["page"],already=True,errors=errors)
-    name=f"{day:%Y.%m.%d}　｜　市場と企業の動き"+("　改訂 "+edition[:8] if same else "")
+    name=f"{day:%Y.%m.%d}　｜　市場と企業の動き"
 
     parent=cfg["digest"]
     allblocks=list(api.children(parent))
+    history=area/"archive.json"
+    if cfg.get("asof"):
+        # Keep new dated children off the dashboard; leave all existing children intact.
+        state=read(history,{})
+        if state.get("parent") and state["parent"]!=parent:
+            raise ValueError("archive parent")
+        if not state.get("id"):
+            label="配信履歴　｜　日付別レポート"
+            found=[x for x in allblocks if x["type"]=="child_page" and x["child_page"]["title"]==label]
+            if len(found)>1 or (found and not state.get("creating")):
+                raise ValueError("unmanaged archive")
+            save(history,dict(parent=parent,creating=True))
+            uid=found[0]["id"] if found else api.send("pages",dict(parent=dict(page_id=parent),
+                              properties=dict(title=dict(title=[rich(label)]))))["id"]
+            state=dict(parent=parent,id=uid)
+            save(history,state)
+        folder=api.send("pages/"+state["id"])
+        if folder["parent"].get("page_id")!=parent or folder.get("archived") or folder.get("in_trash"):
+            raise ValueError("archive changed")
+        parent=state["id"]
+        allblocks=list(api.children(parent))
+    pending=area/(str(day)+"-"+edition+".json")
+    if pending.exists():
+        name=read(pending).get("name",name)
+    elif same:
+        name+="　改訂 "+now.strftime("%H:%M:%S")
     pages=[x for x in allblocks if x['type']=="child_page" and x['child_page']['title']==name]
     pending=area/(str(day)+"-"+edition+".json")
     if pending.exists():
@@ -632,7 +692,7 @@ def run(api,area,cfg,db,public,day,now):
         if pages:
             raise ValueError("existing page")
         blocks=layout(api,cfg,day,now,rows,answers,errors)
-        save(pending,dict(rows=rows,blocks=blocks,generated=now.isoformat()))
+        save(pending,dict(name=name,rows=rows,blocks=blocks,generated=now.isoformat()))
     if len(pages)>1:
         raise ValueError("multiple pages")
     if not pages:
@@ -641,7 +701,11 @@ def run(api,area,cfg,db,public,day,now):
         pid=pages[0]["id"]
     if api.send("pages/"+pid)["parent"].get("page_id")!=parent:
         raise ValueError("page parent")
+    written=time.monotonic()
     verify(api,pid,blocks)
+    verified=time.monotonic()
+    archive=parent if parent!=cfg["digest"] else None
+    parent=cfg["digest"]
     pointer=area/"pointer.json"
     parts=front(cfg,day,now,pid,rows,answers,errors)
     if not pointer.exists():
@@ -664,7 +728,9 @@ def run(api,area,cfg,db,public,day,now):
                 direct=sum(bool(a.get("claims")) for a in answers.values()),
                 indirect=sum(not a.get("claims") and any(z[1]=="B" for z in a.get("ledger",())) for a in answers.values()))
     result=dict(quality=counts,day=str(day),page=pid,errors=errors,updated=len(changes),verified=datetime.now(JST).isoformat(),calls=api.calls)
-    save(path,dict(result,snapshot=pending.name,edition=edition,base=base,known={**log.get('known',{}),**{r['uid']:r['key'] for r in rows if r["news"]}}))
+    result["timing"]=dict(research=refreshed-start,rank=ranked-refreshed,create=written-ranked,
+                          verify=verified-written,front=time.monotonic()-verified,http=getattr(api,"http_seconds",None))
+    save(path,dict(result,archive=archive,snapshot=pending.name,edition=edition,base=base,known={**log.get('known',{}),**{r['uid']:r['key'] for r in rows if r["news"]}}))
     propose(api,area,cfg,live,rows,day)
     return result
 

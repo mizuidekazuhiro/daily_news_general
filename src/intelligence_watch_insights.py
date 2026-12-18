@@ -157,7 +157,7 @@ def rank(records,day,previous,known,associated):
                        re.search("目指|予定|計画|計画中|を見込",lead))
         if tentative:
             reason="見出しは完了形、本文は目標。実生産・出荷実績が出るまで供給増の計算を保留"
-        rows.append(dict(uid=uid,key=key,tentative=tentative,group=group or uid,news=new,label=label,score=sum(weights.values()),
+        rows.append(dict(uid=uid,key=key,event_lead=lead,tentative=tentative,group=group or uid,news=new,label=label,score=sum(weights.values()),
                          weights=weights,amount=amount,site=place[1] if place else None,owners=sorted(info.get("entities",[])),topic=sorted(tag),day=pub,title=title,action=reason,
                          projects=sorted({str(x["project"] if isinstance(x,dict) and x.get("project") else x)
                                           for x in info.get("projects",[])}),
@@ -212,14 +212,17 @@ def unique(rows):
                     continue
                 if any(a.get(f) and r.get(f) and a[f]!=r[f] for f in (
                     "projects","site","equipment","product","country","amount","schedule",
-                    "capacity","period","counterparty","stage","event_date","subsidiary","status")):
+                    "capacity","period","counterparty","stage","event_date","subsidiary","status","supplier","share","phase","contract_id","plant_id","facility_id")):
                     continue
                 if k[0]=="lead" and a["title"]!=r["title"] and not (r.get("projects") and r["projects"]==a.get("projects") and a.get("stage") and a["stage"]==r.get("stage")):
                     continue
                 if k[0]=="project":
                     labels=lambda t:set(re.findall(r"[A-Z]{2,}|[\w]+(?:号機|ライン|設備|電炉|高炉|圧延機|連鋳機)",t))
                     x,y=labels(a["title"]),labels(r["title"])
-                    if (x-y and y-x) or (not r.get("schedule") and not a.get("schedule") and not (x&y)):
+                    if (x-y and y-x) or (not (x&y) and not (
+                            r.get("schedule") and r["schedule"]==a.get("schedule")
+                            and "投資" in r["title"] and "投資" in a["title"]
+                            and r.get("equipment") and r["equipment"]==a.get("equipment"))):
                         continue
                 if k[0]=="version" and title!=a["title"].casefold() and (not phase(title) or not a.get("project") or not r.get("project") or r.get("day")!=a.get("day")):
                     continue
@@ -236,7 +239,7 @@ def unique(rows):
         else:
             a=keep[group]
             if r.get("action","").startswith("投資額") and not a.get("action","").startswith("投資額"):
-                keep[group]=dict(r,other=a.get("other",[])+[a["uid"]])
+                keep[group]=dict(r,other=a.get("other",[])+[a["uid"]],related=a.get("related",[]))
             else:
                 field="related" if k[0]=="version" and r["title"]!=a["title"] else "other"
                 a.setdefault(field,[]).append(r["uid"])

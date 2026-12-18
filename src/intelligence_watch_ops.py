@@ -81,6 +81,10 @@ def observe(root,now,sha):
                    selected=count("selection where selected"),sample=count("selection_sample"),
                    verified=count("body_store where quality='FULL_TEXT_VERIFIED'"),
                    unprocessed=count("archive where dirty"))
+        if count("sqlite_master WHERE name='current_body_review'"):
+            day["basic_current"]=count("""current_body_review c JOIN body_review d USING(uid,signature)
+                JOIN body_store b USING(uid) JOIN archive a USING(uid) WHERE b.hash=d.body_hash
+                AND b.clean<>'' AND b.edited IS json_extract(a.doc,'$.edited') AND a.dirty=0""")
         day["feeds"]=dict(db.execute("select source,count(*) from selection where day=? group by source",(str(now.date()),)))
         day["absent_review"]=[r[0] for r in db.execute("""select source from selection
             where day between ? and ? group by source having count(distinct day)>=8""",
@@ -89,7 +93,7 @@ def observe(root,now,sha):
         day["dirty_since"]=db.execute("""SELECT min(fetched) FROM archive JOIN body_store USING(uid)
             WHERE dirty>0 AND edited IS json_extract(doc,'$.edited')""").fetchone()[0]
         day["full_pending"]=count("""body_store b JOIN selection s USING(uid) JOIN archive a USING(uid)
-            LEFT JOIN reading r USING(uid) WHERE b.quality='FULL_TEXT_VERIFIED' AND s.selected
+            LEFT JOIN reading r USING(uid) WHERE b.quality='FULL_TEXT_VERIFIED' AND b.edited IS json_extract(a.doc,'$.edited')
             AND (a.dirty OR r.hash IS NOT b.hash)""")
         day["theme_pending"]=count("selection s LEFT JOIN rq_scan i USING(uid) WHERE i.rev IS NOT s.revision")
         day["ingested"]=db.execute("SELECT count(*) FROM archive WHERE date(received,'+9 hours')=?",(str(now.date()),)).fetchone()[0]
@@ -99,6 +103,11 @@ def observe(root,now,sha):
         if count("sqlite_master WHERE name='rq_followup'"):
             day["followups"]=dict(db.execute("SELECT topic,count(*) FROM rq_followup GROUP BY topic"))
             day["preview_review"]=count("preview_review") if count("sqlite_master WHERE name='preview_review'") else None
+        if "basic_current" in day:
+            day["basic_pending"]=count("""body_store b JOIN archive a USING(uid) WHERE
+                b.clean<>'' AND b.edited IS json_extract(a.doc,'$.edited')""")-day["basic_current"]
+            if day["basic_pending"]>day["unprocessed"] and stats["sha"]==sha and stats["ok"]:
+                day["alerts"].append("basic_review_gap")
         if day["dirty_since"] and now.timestamp()-day["dirty_since"]>48*3600:
             day["alerts"].append("body_recheck_over_48h")
         days=sorted((k,v)for k,v in run["days"].items()if k<str(now.date()) and "full_pending"in v)

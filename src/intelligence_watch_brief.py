@@ -78,7 +78,7 @@ def headline(row):
         return "計画と実績を要照合　"+re.sub(r"した。?$","との報道",t)
     if re.search("[ぁ-んァ-ン一-龠]",t):
         return t
-    m=re.search(r"^(.{2,32}?) wins (?:largest )?share of (.+?) import quota at (\d{1,12}(?:\.\d{1,8})?) million ton(?:ne)?s\b",t,re.I)
+    m=re.search(r"^(.{2,32}?) wins (?:largest )?share of (.+?) import quota at (\d{1,12}(?:\.\d{1,8})?) million ton(?:ne)?s\.?$",t,re.I)
     if m:
         market,sep,product=m[2].partition(" ")
         scope=market+"の"+translated(product) if sep else market
@@ -87,6 +87,8 @@ def headline(row):
     if m:
         amount=Decimal(m[2])*100
         tail=re.search(r"^ in (?:a )?(?:new )?(.{2,38}?) at (.{2,34})$",t[m.end():],re.I)
+        if t[m.end():].strip(" .") and (not tail or re.search(r"[,;:$]|\b(?:but|or|and|denied|retracted|instead)\b",t[m.end():],re.I)):
+            return t
         equipment=f"{translated(tail[2])}の{translated(tail[1])}に" if tail else ""
         size=(str(int(amount//10000))+"億" if amount>=10000 else "")
         if amount%10000:
@@ -102,7 +104,7 @@ def headline(row):
 CORRECTION=re.compile("訂正|修正|確報|corrected|revised|final figures",re.I)
 CAUTION=re.compile(r"停止.{0,6}回避|回避.{0,8}停止|中止せず|否定|見送り|撤回|再開|再稼働|den(?:y|ies|ied)|avoid|avert|resum|restart|no plans? to",re.I)
 CHANGE=re.compile("中止|延期|停止|撤回|撤退|下方修正|事故|休止|cancel|postpon|suspend|shutdown|shut down|closure|explosion|withdraw",re.I)
-ACTION=re.compile(r"締結|合意|発注|受注|着工|稼働開始|提携|資本参加|出資|買収|売却|値上げ|値下げ|価格改定|acquir|acquisition|partner(?:ship|s with)|joint venture|breaks ground|awards? contract|divest|commissions\b",re.I)
+ACTION=re.compile(r"締結|合意|発注|受注|着工|稼働開始|提携|資本参加|出資|買収|売却|値上げ|値下げ|価格改定|acquir|acquisition|partner(?:ship|s with)|joint venture|breaks ground|awards? contract|divest|commissions\b|初生産|初出荷|生産開始|初回生産|\bproduc(?:e[sd]?|ing) (?:its |the )?first\b|\bfirst (?:commercial )?(?:production|shipment)\b",re.I)
 MEASURE=re.compile(r"\d[\d.,]*\s*(?:億|万|%|％|million|billion|tpa|ton|ドル|円)",re.I)
 
 
@@ -125,6 +127,8 @@ def merit(r):
 def picks(rows):
     ranked=[(merit(r),r) for r in rows if r["news"]]
     fresh=unique(r for score,r in sorted(ranked,key=lambda x:(-(x[0] or 0),x[1]["uid"])) if score is not None)
+    from src.intelligence_watch_events import group_reports
+    fresh=group_reports(fresh)
     return fresh[:3],fresh[3:]
 
 
@@ -161,3 +165,60 @@ def periods(rows,day):
                    ("リスク候補",sum(bool(r["risk"]) for r in group))]
             result.append((f"{title}　{first:%m/%d}–{last:%m/%d}","　".join(f"{k} {n}件" for k,n in stats)))
     return result
+
+
+SECTIONS = (
+    ("通商・規制",r"輸入枠|通商|関税|輸入規制|反ダンピング|\b(?:tariffs?|quotas?|sanctions?|duty)\b"),
+    ("建設・開発",r"建設計画|建設需要|事前申請|preapplication|planning commission"),
+    ("操業・供給リスク",r"事故|操業|休止|停止|火災|閉鎖|shutdown|closur|strike|fire\b|explosion"),
+    ("企業戦略・提携",r"提携|買収|売却|出資|統合|撤退|acquir|merger|divest|joint venture|acquisition"),
+    ("投資・設備",r"設備|投資|増設|能力増|新工場|増強|発注|着工|新設|investment|expan|capacity|mill\b|furnace"),
+    ("価格・需給",r"販売|価格|市況|出荷|生産|値上|値下|需要|在庫|price|demand|output|shipment|inventor"),
+    ("技術・新事業",r"技術|開発|実証|新事業|technology|innovati"),
+)
+
+
+def section(r):
+    for source in (r["title"],r.get("event_lead","")[:160]):
+        for name,pattern in SECTIONS:
+            if re.search(pattern,source,re.I):
+                return name
+    return "その他の動き"
+
+
+def readable(text):
+    return re.sub(r"億(\d{4})万",lambda m:"億"+format(int(m[1]),",")+"万",text)
+
+
+def story(r):
+    """Condense attributable fragments only. Retain original wording on ambiguity."""
+    title=headline(r)
+    lead=r.get("event_lead","")
+    focus=reason(r)
+    facts=""
+    field=section(r)
+    place=re.search(r"[（(]([^（）()\s、]{2,8})[）)]は\d+日",lead)
+    if place and place[1] in WORDS.values() and re.search(r"国$|日本$",place[1]):
+        field=place[1]+"　／　"+field
+    filing=re.search(r"\bsubmitted a preapplication\b[^.]{0,210}? in ([A-Z][a-z]+(?: [A-Z][a-z]+){0,3} (?:Township|County|City))\b[^.]{0,120}?then withdrew it from a (?:\w+ )?meeting\b",lead)
+    if filing and not re.search(r"\b(?:not|never|den(?:ied|ies)|retracted|false)\b",lead,re.I) and re.search(r"data[- ]cent(?:er|re)",r["title"],re.I):
+        title=filing[1]+"のデータセンター計画、会議から事前申請を取り下げ"
+        facts="取り下げの対象は事前申請。事業全体の中止は確認できていません。"
+        focus="再申請の有無と着工時期への影響"
+    elif "輸入枠" in title and re.search("quota",r["title"],re.I):
+        penalty=re.search(r"shipments above the limit face a (\d+(?:\.\d+)?%) duty",lead,re.I)
+        facts=("枠を超えた出荷には"+penalty[1]+"の関税がかかるとの報道。" if penalty else "")+"国別の割当と実際に使える残枠は別です。"
+        focus="品種別の残枠と枠外関税を含む着地価格"
+    elif r.get("site") and r.get("amount") and not r.get("tentative") and not CAUTION.search(lead):
+        sentences=[v.strip() for v in lead.split("。")[:-1] if 0<len(v.strip())<=95]
+        specific=next((v for v in sentences if r["site"] in v and "投資" in v and "発表" in v),"")
+        if specific:
+            detail=sentences[sentences.index(specific)+1:][:3]
+            facts=readable(specific.removeprefix("国際"))+"。"
+            for line in detail:
+                if re.fullmatch(r"(?:20\d\d年.{1,12}の稼働を予定している|投資額には.{1,48}初期投資を含む)",line):
+                    facts+=line+"。"
+                elif not re.fullmatch(r".{1,35}供給能力を強化する",line):
+                    break
+            focus="設備の発注範囲と、稼働後に供給を開始できる時期"
+    return field,readable(title),readable(facts),readable(focus)
