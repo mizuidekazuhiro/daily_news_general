@@ -13,6 +13,51 @@ url="https://"+host+"/news/"
 policy=dict(id="issuer",entry=[url],hours=24,document="/news/doc",allow={host:["/news/.*"]})
 
 
+def test_public_standby_counts_against_task_budget(monkeypatch):
+    monkeypatch.setattr(time,"time",lambda:2000.)
+    monkeypatch.setattr(time,"monotonic",lambda:100.)
+    assert research.deadlines(2000)==(750.,1000.)
+    assert research.deadlines(2000-632)==(173.,368.)
+    assert research.deadlines(2000-900)[0]<100
+
+
+def test_public_local_exhaustion_preserves_queue(monkeypatch):
+    db=sqlite3.connect(":memory:")
+    db.row_factory=sqlite3.Row
+    research.install(db)
+    uid=research.enqueue(db,policy,url+"doc","section",time.time())
+    row=db.execute("SELECT * FROM source WHERE id=?",(uid,)).fetchone()
+    monkeypatch.setattr(Fetcher,"get",lambda *x:pytest.fail("unexpected network"))
+    for f in [research.TimedFetcher(0,time.monotonic()+60),research.TimedFetcher(2,0)]:
+        assert research.receive(db,f,row,policy)=="DEFERRED"
+        assert dict(row)==dict(db.execute("SELECT * FROM source WHERE id=?",(uid,)).fetchone())
+    assert db.execute("SELECT count(*) FROM visit WHERE status='DEFERRED' AND attempt=0").fetchone()[0]==2
+
+
+def test_public_unpublished_cycle_must_not_suppress_recovery(tmp_path):
+    research.checkpoint(tmp_path,1,"collecting")
+    assert json.loads((tmp_path/"progress.json").read_text())["phase"]=="collecting"
+    (tmp_path/"status.json").write_text('{"result":{"start":1}}')
+    assert not research.published(tmp_path,1)
+    (tmp_path/"research.html").write_text("ready")
+    assert research.published(tmp_path,1)
+    assert not research.published(tmp_path,2)
+
+
+def test_public_analysis_checkpoint_resumes():
+    db=sqlite3.connect(":memory:")
+    research.install(db)
+    uid=research.enqueue(db,policy,url+"doc","section",time.time())
+    research.preserve(db,uid,1,"foo",dict(units=[dict(text="a",page=1)]))
+    cfg=[{},{}]
+    with pytest.raises(research.Deferred,match="analysis_pending"):
+        research.evaluate(db,cfg,0)
+    assert db.execute("select count(*) from answer").fetchone()[0]==0
+    research.evaluate(db,cfg)
+    research.evaluate(db,cfg)
+    assert db.execute("select count(*) from answer").fetchone()[0]==1
+
+
 @pytest.mark.parametrize("bad",["http://other.org","https://name@publisher.example.org/news/",
     url+"%2e%2e/secret",url+"?api_key=SECRET",url+"%5ctest","https://example.com:3000/"])
 def test_origin(bad):

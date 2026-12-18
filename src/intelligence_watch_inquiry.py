@@ -7,6 +7,14 @@ from html import escape
 from src.intelligence_watch_settings import encode,key_for
 from src.intelligence_watch_store import transaction
 
+ISSUER_VERSION="issuer-3"
+
+
+def issuer_key(plans):
+    import hashlib
+    return hashlib.sha256(json.dumps([ISSUER_VERSION,plans],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+
+
 CONCEPTS=json.loads(Path(__file__).with_name("watch_concepts.json").read_text("utf8"))
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS rq_source(
@@ -48,6 +56,10 @@ def glossary(master):
 
 def interpret(fields,aliases):
     question,query,pro,con,need=fields
+    hints={}
+    if query.startswith("scope:"):
+        query,hints=json.loads(query[6:])
+    scope=" ".join([question,*hints.values()])
     q=norm(question)
     ids=set()
     locations=[]
@@ -63,24 +75,38 @@ def interpret(fields,aliases):
                 linked.update(row.get(field) or [])
     if need=="検索式を確認":
         query=""
-    if query:
-        raw=[g.split("/") for g in query.split("+")]
-    else:
-        # Retain unrecognised proper nouns, with no implicit legal-entity promotion.
-        tokens=re.findall(r"[A-Z][A-Za-z0-9.]+",question)
-        locations=[t for t in tokens if norm(t) not in names and not t.isupper()]
-        owners=names+[t for t in tokens if t.isupper()]
-        raw=[g for g in (owners,locations) if g]
+    from src.intelligence_watch_themes import keywords
+    excludes=[]
+    raw=[g.split("/") for g in query.split("+")] if query else []
+    if not query:
+        # Group coordinated proper nouns without guessing their legal identity.
+        if names:
+            raw.append(sorted(set(names)))
+        split=re.split(r"の|における|に対する|について|を|で|向け|と(?=[一-鿿])",question)
+        for part in split:
+            latin=[t for t in re.findall(r"[A-Za-z][A-Za-z0-9.]+",part)
+                   if norm(t) not in names and not any(norm(t)==norm(s) for c in concepts for s in CONCEPTS[c]["terms"])]
+            if latin:
+                raw.append(latin)
+                if "における" in question and part in question.split("における")[0].split("の")[-1]:
+                    locations.extend(latin)
         raw+=[[CONCEPTS[c]["terms"][0]] for c in concepts if c not in ("orders","start","civil","spec")]
-        from src.intelligence_watch_themes import keywords
-        extra=[w for w in keywords(question) if not any(norm(w) in norm(v) for g in raw for v in g)
-               and not any(norm(w)==norm(v) for c in concepts for v in CONCEPTS[c]["terms"])]
-        if extra and len(raw)<2:
-            raw.extend([term] for term in extra)
+    for k,part in hints.items():
+        for phrase in re.split(r"[;\n；]+",part):
+            if re.match(r"^\s*(?:除外[：:]|-)",phrase):
+                excludes+=re.split(r"[,、/]+",re.sub(r"^\s*(?:除外[：:]|-)","",phrase))
+            else:
+                raw.append(re.split(r"[,、/]+",phrase))
+    extra=[w for w in keywords(question) if not any(norm(w) in norm(v) for g in raw for v in g)
+           and not any(norm(w)==norm(v) for c in concepts for v in CONCEPTS[c]["terms"])]
+    # Keep curated search groups stable. All extra terms have a separate retrieval route.
+    if not query:
+        raw.extend([term] for term in extra if not raw or term not in {
+            "ミル","設備発注先","事業投資","設備投資","新規投資","設備","需要","取引機会","年初来","変化","新規事業投資"})
     groups=[]
     fuzzy=[]
     for words in raw:
-        strong={norm(s) for s in words if s.strip()}
+        strong={norm(s) for s in words if norm(s)}
         weak=set()
         for a in list(strong):
             if len(aliases.get(a,[]))==1:
@@ -97,8 +123,8 @@ def interpret(fields,aliases):
             groups.append(sorted(strong))
             fuzzy.append(sorted(weak))
     return dict(groups=groups,weak=fuzzy,entities=sorted(ids),related=sorted(linked),sites=locations,
-                concepts=concepts,purpose=question,period=re.findall(r"\d{4}年|\d+か月",question) or ["全期間"],
-                keywords=extra if not query else [],priority="重点" if "重点" in question else "登録順",frequency="日次差分",next=need or question,
+                concepts=concepts,purpose=question,period=re.findall(r"\d{4}年|\d+か月",scope) or ["全期間"],
+                keywords=extra,hints=hints,exclude=excludes,priority="重点" if "重点" in question else "登録順",frequency="日次差分",next=need or question,
                 review=need=="検索式を確認" or not groups or (not query and not (names or locations or concepts)))
 
 
@@ -197,7 +223,7 @@ def scan(db,questions,now,master):
     tests={k:(compile_query(z),matcher(questions[k][2].split("/")),matcher(questions[k][3].split("/"))) for k,z in plans.items()}
     refs=db.execute("""SELECT uid,version,published,url,locator,title,body,note FROM rq_source
                       WHERE rowid IN (SELECT max(rowid) FROM rq_source GROUP BY uid)""").fetchall()
-    config=encode([questions,plans,CONCEPTS,[(r[0],r[1]) for r in refs],references,"17.1"])
+    config=encode([questions,plans,CONCEPTS,[(r[0],r[1]) for r in refs],references,"20.2"])
     version=key_for(config)
     last=db.execute("SELECT version,at FROM rq_log ORDER BY at DESC LIMIT 1").fetchone()
     stamp=now.timestamp()
@@ -218,7 +244,13 @@ def scan(db,questions,now,master):
     for k,z in plans.items():
         if z["groups"]:
             first=z["groups"][0]+z["weak"][0]
-            seeds[k]=tuple({norm(s).split()[0].rstrip('s') for s in first})
+            seeds[k]=tuple({norm(s).split()[0].rstrip('s') for s in first if norm(s)})
+    anchors={k:tuple({norm(s).split()[0].rstrip("s") for group in z["groups"] for s in group if norm(s)}) for k,z in plans.items()}
+    # Cheap per-group literal checks before costly Unicode boundary expressions.
+    anchor_groups={k:[tuple({norm(s).split()[0].rstrip("s") for s in g if norm(s)}) for g in z["groups"]] for k,z in plans.items()}
+    extra_words={k:tuple(norm(s) for s in z["keywords"]) for k,z in plans.items()}
+    extra={k:matcher(z["keywords"]) for k,z in plans.items() if z["keywords"]}
+    filters={k:matcher(z["exclude"]) for k,z in plans.items() if z["exclude"]}
     partial_scan=set()
     def visit(uid,rev,day,title,body,preview,meta,same=False):
         seen.add(uid)
@@ -229,6 +261,7 @@ def scan(db,questions,now,master):
         from src.intelligence_watch_body import partition
         held=partition(preview) if preview and not body else {}
         hint=norm(" ".join(v for i,v in enumerate((preview or "").splitlines()) if i not in held)) if not body else ""
+        text=joined+" "+hint
         history=references.get(uid,[])
         rank=0
         for k,keys in seeds.items():
@@ -239,10 +272,13 @@ def scan(db,questions,now,master):
                 hit=locate([lines[0],hint],*tests[k])
                 if hit:
                     hit.update(weak=True,method="preview",stage=[],numbers=[],evidence=[])
-            if not hit and not questions[k][1] and len(tests[k][0])>=2:
-                # Two independent anchors may occur far apart. Retain as a lead only.
-                if sum(bool(a.search(joined) or a.search(hint)) for a,_ in tests[k][0])>=min(2,len(tests[k][0])-1):
-                    hit=dict(method="partial",weak=True,stage=[],numbers=[],terms=[],evidence=[])
+            if not hit:
+                if (not questions[k][1] or plans[k]["hints"] or len(tests[k][0])>=3) and any(t in text for t in anchors[k]):
+                    count=sum(any(t in text for t in group) and bool(a.search(text)) for group,(a,_) in zip(anchor_groups[k],tests[k][0]))
+                    if count>=2 or (count and len(tests[k][0])>=2 and (not questions[k][1] or plans[k]["hints"])):
+                        hit=dict(method="partial",weak=True,stage=[],numbers=[],terms=[],evidence=[])
+                if not hit and k in extra and any(normed in text for normed in extra_words[k]) and extra[k].search(text) and (not questions[k][1] or any(t in text for t in anchors[k])):
+                    hit=dict(method="keyword",weak=True,stage=[],numbers=[],terms=[],evidence=[])
             if not hit:
                 for pid,context in history:
                     if locate([norm(context)],*tests[k]):
@@ -250,7 +286,9 @@ def scan(db,questions,now,master):
                         break
             if not hit:
                 continue
-            rank=max(rank,2 if len(plans[k]["groups"])>=3 else 1)
+            if k in filters and filters[k].search(text):
+                hit.update(weak=True,method="excluded",stage=[],numbers=[],evidence=[])
+            rank=max(rank,1 if hit["weak"] else 2)
             if not meta and len(plans[k]["groups"])>1:
                 # No legal owner inferred for ordinary media. Identify separate sites to check.
                 hit["attribution"]="unconfirmed"
@@ -282,7 +320,7 @@ def scan(db,questions,now,master):
             ranks={}
             for topic,u in db.execute("SELECT topic,uid FROM rq_hit"):
                 if u in partial_scan:
-                    ranks[u]=max(ranks.get(u,0),1+int(len(plans[topic]["groups"])>=3))
+                    ranks[u]=max(ranks.get(u,0),1+int(not json.loads(changes.get((topic,u),old.get((topic,u),"{}"))).get("weak",True)))
             db.executemany("UPDATE rq_priority SET rank=? WHERE uid=?",((v,k) for k,v in ranks.items()))
         db.execute("INSERT OR REPLACE INTO rq_log VALUES(?,?,?,?,?)",(stamp,version,reason,len(seen),config))
         for k,u,d in db.execute("SELECT * FROM rq_hit ORDER BY json_extract(detail,'$.day') DESC,uid"):

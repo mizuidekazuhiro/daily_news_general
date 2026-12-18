@@ -1,4 +1,5 @@
 $ErrorActionPreference='Stop'
+$env:WATCH_PUBLIC_STARTED=([DateTimeOffset](Get-Process -Id $PID).StartTime).ToUnixTimeSeconds().ToString()
 $homeDir=Join-Path $env:LOCALAPPDATA 'CompanyIntelligence\watch\public'
 $manifest=Get-Content -LiteralPath (Join-Path $homeDir 'owner.json') -Raw -Encoding UTF8|ConvertFrom-Json
 if ($env:CI -or $env:GITHUB_ACTIONS -or $manifest.host -ne [System.Net.Dns]::GetHostName()) {throw 'Host mismatch'}

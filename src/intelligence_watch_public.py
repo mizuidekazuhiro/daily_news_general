@@ -19,7 +19,7 @@ from src.intelligence_watch_document import extract
 from src.intelligence_watch_inquiry import compile_query, locate, matcher, norm, stages
 
 JST=dt.timezone(dt.timedelta(hours=9))
-VERSION="issuer-2"
+from src.intelligence_watch_inquiry import ISSUER_VERSION as VERSION,issuer_key
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS source(
  id TEXT PRIMARY KEY, issuer TEXT NOT NULL, url TEXT NOT NULL, kind TEXT, parent TEXT,
@@ -136,25 +136,27 @@ def slug(name):
     return re.sub("[^a-z0-9]","",norm(name))
 
 
-def classify(units,plans):
+def classify(units,plans,exclusions=None):
     # Do not join columns, pages or unrelated headlines. Even a direct hit is a lead.
     groups=collections.defaultdict(list)
     for idx,u in enumerate(units):
         groups[u["page"],u.get("column"),str(u.get("section",""))].append((idx,norm(u["text"])))
     answers=[]
     for (page,col,section),rows in groups.items():
+        lines=[norm(section)]+[s for _,s in rows]
+        joined=" ".join(lines)
         for q,tests in plans.items():
-            lines=[norm(section)]+[s for _,s in rows]
             if not tests:
                 continue
-            joined=" ".join(lines)
-            if not any(a.search(joined) for a,_ in tests):
+            if not any(a.search(joined) or b.search(joined) for a,b in tests):
                 continue
             hit=locate(lines,tests,matcher([]),matcher([]))
             if not hit:
-                if len(tests)<2 or not tests[0][0].search(joined) or not tests[1][0].search(joined):
+                if sum(bool(a.search(joined) or b.search(joined)) for a,b in tests)<2:
                     continue
-                hit=dict(method="partial",weak=True,stage=[],numbers=[],evidence=[])
+                hit=dict(method="partial",weak=True,stage=[],numbers=[],terms=[],evidence=[])
+            if exclusions and q in exclusions and exclusions[q].search(joined):
+                hit.update(method="excluded",weak=True,stage=[],numbers=[],evidence=[])
             refs=[]
             for n,_,_,_ in hit['evidence']:
                 if n:
@@ -175,13 +177,39 @@ def preserve(db,uid,now,raw,doc):
     return revision
 
 
-def evaluate(db,config):
-    signature=sha(pack([VERSION,config[1]]))
+class Deferred(RuntimeError):
+    """Local time/request budget exhausted. No source failure."""
+
+
+class TimedFetcher(Fetcher):
+    def __init__(self,maximum,deadline):
+        super().__init__(maximum)
+        self.deadline=deadline
+
+    def get(self,url,headers,limit):
+        # Includes robots and each redirect. Respect crawl delay even at cutoff.
+        if self.calls>=self.maximum or time.monotonic()>=self.deadline:
+            raise Deferred("local_limit")
+        return super().get(url,headers,limit)
+
+
+def deadlines(started):
+    # Task Scheduler includes standby and PowerShell manifest checks in PT16M.
+    # Never increase the existing 650s collection window.
+    now=time.monotonic()
+    remaining=960-max(0,time.time()-started)
+    return now+min(650,remaining-255),now+remaining-60
+
+
+def evaluate(db,config,until=None):
+    signature=issuer_key(config[1])
     plans={q:compile_query(spec) for q,spec in config[1].items()}
     for row in db.execute("""SELECT id,at,content FROM version v WHERE NOT EXISTS(
         SELECT 1 FROM answer a WHERE v.id=a.id AND v.at=a.at AND a.config=?)""",(signature,)):
+        if until is not None and time.monotonic()>=until:
+            raise Deferred("analysis_pending")
         units=json.loads(db.execute("SELECT units FROM passage WHERE content=?",(row[2],)).fetchone()[0])
-        hits=classify(units,plans)
+        hits=classify(units,plans,{k:matcher(p["exclude"]) for k,p in config[1].items() if p.get("exclude")})
         with db:
             db.execute("INSERT INTO answer VALUES(?,?,?,?)",(row[0],row[1],signature,pack(hits)))
     return signature
@@ -271,6 +299,10 @@ def receive(db,fetcher,row,p):
         with db:
             db.execute("""UPDATE source SET state='ACTIVE',success=?,due=?,failures=0,error=NULL WHERE id=?""",
                        (now,now+wait-600,uid))
+    except Deferred:
+        status="DEFERRED"
+        with db:
+            db.execute("UPDATE source SET seen=?,due=? WHERE id=?",(row['seen'],row['due'],uid))
     except Exception as error:
         status=str(error) if type(error) in (RuntimeError,ValueError,PermissionError) and re.fullmatch(
                 r"[a-zA-Z0-9_]{1,40}",str(error)) else type(error).__name__
@@ -311,7 +343,7 @@ def order(row,policy,now,plans):
     return (row["parent"] is not None,-age*8-weight,row["found"],row["id"])
 
 
-def cycle(db,path,rules,fetcher,deadline):
+def cycle(db,path,rules,fetcher,deadline,until=None):
     start=time.time()
     cpu=time.process_time()
     install(db)
@@ -359,7 +391,11 @@ def cycle(db,path,rules,fetcher,deadline):
             count+=1
         if not count:
             break
-    sig=evaluate(db,config)
+    if until is not None and not attempts and time.monotonic()>=deadline:
+        raise Deferred("collection_pending")
+    sig=evaluate(db,config,until)
+    if until is not None and time.monotonic()>=until:
+        raise Deferred("report_pending")
     result=dict(start=start,seconds=round(time.time()-start,2),cpu=round(time.process_time()-cpu,2),
         attempts=attempts,calls=fetcher.calls,config=sig,watch=report["version"],watch_day=report["day"],
         states=dict(db.execute("SELECT state,count(*) FROM source GROUP BY state")),
@@ -407,6 +443,20 @@ def describe(db,result):
         calls=result['calls'])
 
 
+def checkpoint(folder,started,phase):
+    tmp=folder/"progress.next"
+    tmp.write_text(pack(dict(launched=started,at=time.time(),phase=phase)),encoding="utf8")
+    tmp.replace(folder/"progress.json")
+
+
+def published(folder,latest):
+    try:
+        status=json.loads((folder/"status.json").read_text("utf8"))
+        return status["result"]["start"]==latest and (folder/"research.html").is_file()
+    except (OSError,ValueError,KeyError,TypeError):
+        return False
+
+
 def main():
     if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
         raise RuntimeError("local only")
@@ -416,6 +466,12 @@ def main():
     with exclusive(folder):
         if shutil.disk_usage(folder).free<3*1024**3:
             raise RuntimeError("space")
+        launch=float(os.environ.get("WATCH_PUBLIC_STARTED",time.time()))
+        deadline,until=deadlines(launch)
+        checkpoint(folder,launch,"startup")
+        if time.monotonic()>=deadline:
+            checkpoint(folder,launch,"startup_pending")
+            raise Deferred("startup_pending")
         rules=json.loads((folder/"origins.json").read_text("utf8"))
         with closing(sqlite3.connect(folder/"public.db")) as db:
             db.row_factory=sqlite3.Row
@@ -424,12 +480,19 @@ def main():
             last=db.execute("SELECT 1 FROM sqlite_master WHERE name='cycle'").fetchone()
             if last:
                 latest=db.execute("SELECT max(started) FROM cycle WHERE finished IS NOT NULL").fetchone()[0]
-                if latest and time.time()-latest<6*3600 and (folder/"status.json").exists():
+                if latest and time.time()-latest<6*3600 and published(folder,latest):
+                    checkpoint(folder,launch,"recent")
                     print("Recent run; no network access")
                     return
-            fetcher=Fetcher(min(48,rules["limit"]))
+            fetcher=TimedFetcher(min(48,rules["limit"]),deadline)
             fetcher.review_folder=folder
-            result=cycle(db,folder.parent/"watch.db",rules,fetcher,time.monotonic()+650)
+            checkpoint(folder,launch,"collecting")
+            try:
+                result=cycle(db,folder.parent/"watch.db",rules,fetcher,deadline,until)
+            except Deferred as exc:
+                checkpoint(folder,launch,str(exc))
+                raise
+            checkpoint(folder,launch,"reporting")
             brief=describe(db,result)
             from src.intelligence_watch_public_report import report_html
             report=folder/"research.next"
@@ -438,7 +501,8 @@ def main():
             tmp=folder/"status.next"
             tmp.write_text(pack(dict(summary=brief,result=result)),encoding="utf8")
             tmp.replace(folder/"status.json")
-            if (folder/"ocr").is_dir():
+            checkpoint(folder,launch,"published")
+            if (folder/"ocr").is_dir() and time.monotonic()+80<until:
                 import subprocess
                 exe=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
                 command=Path(__file__).resolve().parents[1]/"scripts/watch_ocr.ps1"

@@ -135,7 +135,13 @@ def update(db,request,owner,now,stats,master=None):
                 if not prior or prior[0]!=data:
                     db.execute("INSERT INTO reference_history VALUES(?,?,?,?)",(namespace,uid,stamp,data))
     try:
-        questions,feedback=definitions(request,owner["research"])
+        try:
+            questions,feedback=definitions(request,owner["research"])
+        except (KeyError,ValueError,RuntimeError,TypeError):
+            if not owner.get("themes"):
+                raise
+            questions,feedback={},{}
+            stats["alerts"].append("legacy_feedback")
         if owner.get("themes"):
             from src.intelligence_watch_themes import integrate
             questions=integrate(db,request,owner['themes'],questions,stamp)

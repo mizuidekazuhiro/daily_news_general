@@ -30,7 +30,8 @@ def test_canonical_pause_resume():
     old={"old":["旧テーマ","X/Y","進捗","中止","発注"]}
     mapping={"1":{"qid":"old","fields":old["old"]}}
     assert not combine(old,{"1":row("旧テーマ","Paused")},mapping)
-    assert combine(old,{"1":row("旧テーマ"),"2":row("旧テーマ")},mapping)==old
+    both=combine(old,{"1":row("旧テーマ"),"2":row("旧テーマ")},mapping)
+    assert both=={**old,"2":["旧テーマ","","","",""]}
     assert combine(old,{"1":row("別の企業")},mapping)["old"][1]==""
     assert not combine({},{"3":row("未登録","提案")},{})
     day=date(2026,1,1)
