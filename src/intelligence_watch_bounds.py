@@ -7,7 +7,7 @@ import hashlib
 import re
 import unicodedata
 
-VERSION = 4
+VERSION = 5
 RELATED = re.compile(
     r"^(?:関連記事(?:一覧)?|あわせて読みたい|こちらも(?:どうぞ|おすすめ)|おすすめ(?:記事)?|"
     r"新着記事|人気記事|アクセスランキング|もっと読む|関連ニュース|こちらも読む|"
@@ -63,6 +63,28 @@ def service_cards(rows):
     return held
 
 
+def author_offset(line):
+    """Require both a personal introduction and a writing role, never a degree alone."""
+    intro=re.search(r"(?:^|(?<=[.!?])\s*)(?:I graduated from |Specialized in )",line)
+    if not intro:
+        return None
+    tail=line[intro.start():]
+    if not 100<=len(tail)<=750 or re.search(r'["“”|%\t$€£¥]|\d[\d.,]*\s*(?:MW|kt|mt|tpa|tons?|tonnes?)\b',tail,re.I):
+        return None
+    if re.search(r"\b(?:as a content specialist|I (?:now )?write (?:on|industry|about)|I am writing news|managing reports, news)\b",tail,re.I):
+        return intro.start()
+    return None
+
+
+def editorial_lines(raw,held):
+    for i,line in enumerate(raw.splitlines()):
+        reason=held.get(i)
+        if not reason:
+            yield line
+        elif reason.startswith("author_suffix:"):
+            yield line.strip()[:int(reason.split(":")[1])]
+
+
 def partition(raw, linked=(), repeated=()):
     """Quarantine likely recommendations. Keep tables, lists and resumed prose."""
     rows = [(i,s.strip()) for i,s in enumerate(raw.splitlines()) if s.strip()]
@@ -70,6 +92,7 @@ def partition(raw, linked=(), repeated=()):
     linked, repeated = set(linked),set(repeated)
     if card_wall(raw):
         return {i:'missing_body' for i,s in rows}
+    last_content = max((n for n,(i,_) in enumerate(rows) if i not in held),default=-1)
     group = []
     after_text = section = False
     def flush(at_end):
@@ -86,6 +109,12 @@ def partition(raw, linked=(), repeated=()):
     for pos,(i,s) in enumerate(rows):
         if i in held:
             continue
+        if pos>=last_content-7:
+            offset=author_offset(s)
+            if offset is not None:
+                flush(False)
+                held[i]="author_bio" if offset==0 else "author_suffix:"+str(offset)
+                continue
         if re.search(r"^(?:\(?you can now subscribe to|subscribe to (?:our|the|.{1,45} and read)|"
                      r"join our .{1,30} channel|.{0,360}subscribe to our .{1,25} feeds?\b)",s,re.I):
             held[i] = "subscription"
@@ -168,7 +197,7 @@ def preview_text(raw):
         return ""
     if card_wall(raw):
         return ""
-    if "\n" not in raw:
+    if "\n" not in raw and author_offset(raw.strip()) is None:
         return raw
     held=partition(raw)
-    return "\n".join(s for i,s in enumerate(raw.splitlines()) if i not in held)
+    return "\n".join(editorial_lines(raw,held))

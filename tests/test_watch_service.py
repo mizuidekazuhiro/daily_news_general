@@ -80,3 +80,16 @@ def test_adjacent_service_menus_do_not_hide_real_event_or_statistical_table():
     assert partition(intro+"\n"+text+"\n02 May | General News")==dict.fromkeys(range(4),"service_card")|{7:"dated_link"}
     assert not partition("Events\nThe two events generated networking opportunities in May.\n"+text)
     assert not partition(intro.replace("conferences","2 conferences")+"\n"+text)
+
+
+def test_author_bio_with_and_without_line_break():
+    from src.intelligence_watch_body import quality
+    lead="Equipment installed in Q3 reduces emissions by 20,000 tonnes per year."
+    bio="I graduated from the University of Example in 2022. I now write about industrial machinery and market news."
+    for gap in ("\n",""," "):
+        raw=lead+gap+bio
+        assert preview_text(raw)==lead
+        assert quality(raw,{})[1]==lead
+    for raw in (lead, "I graduated from a local college and joined the supplier in 2017.",
+                'The reporter said, "'+bio+'"', bio+" Sales rose 30%."):
+        assert preview_text(raw)==raw

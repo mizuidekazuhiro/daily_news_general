@@ -5,7 +5,7 @@ import re
 import time
 
 from src.intelligence_identity import normalize
-from src.intelligence_watch_bounds import VERSION, edges, partition, preview_text
+from src.intelligence_watch_bounds import VERSION, edges, partition, preview_text, editorial_lines
 
 DIGEST = lambda s: sha256(s.encode("utf8")).hexdigest()
 NOISE = re.compile(
@@ -102,7 +102,7 @@ def quality(raw, meta, incomplete=False, *, held=None):
     if held is None:
         held = partition(raw)
     incomplete |= any(v in ("uncertain_tail","headline_cluster","related","repeated_edge","missing_body") for v in held.values())
-    lines = [s.strip() for i,s in enumerate(raw.splitlines()) if s.strip() and i not in held]
+    lines = [s.strip() for s in editorial_lines(raw,held) if s.strip()]
     cleaned = "\n".join(s for s in lines if not NOISE.search(s))
     status = meta.get("Full Text Status")
     claim = meta.get("BodyHash")
