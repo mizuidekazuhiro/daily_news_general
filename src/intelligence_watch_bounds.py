@@ -7,7 +7,7 @@ import hashlib
 import re
 import unicodedata
 
-VERSION = 5
+VERSION = 6
 RELATED = re.compile(
     r"^(?:関連記事(?:一覧)?|あわせて読みたい|こちらも(?:どうぞ|おすすめ)|おすすめ(?:記事)?|"
     r"新着記事|人気記事|アクセスランキング|もっと読む|関連ニュース|こちらも読む|"
@@ -109,6 +109,9 @@ def partition(raw, linked=(), repeated=()):
     for pos,(i,s) in enumerate(rows):
         if i in held:
             continue
+        if pos>=last_content-7 and re.match(r"^Select (?:market|reference) data provided by ",s,re.I) and card_wall(s):
+            held[i]="footer"
+            continue
         if pos>=last_content-7:
             offset=author_offset(s)
             if offset is not None:
@@ -185,6 +188,10 @@ def card_wall(text):
         return True
     lead=re.split(r"によって運営されています|Copyright ©",text,1,flags=re.I)[0]
     if re.search(r"。[^。]{12,}。",lead) or re.search(r"\d[\d.,]*\s*(?:MTPA|ktpa|MW|mm|万トン)",lead,re.I):
+        return False
+    # Interviews also contain many question marks. Complete answers provide
+    # positive evidence for prose even if subscription links follow the Q&A.
+    if re.search(r"\b[a-z]{3,}\.\s+[A-Z][^?？\n]{18,}[.!]",lead):
         return False
     controls=len(set(m[0].lower() for m in PROMO.finditer(text)))>=2
     headings=len(re.findall(r"【[^】]{2,35}】|[?？…]",lead))

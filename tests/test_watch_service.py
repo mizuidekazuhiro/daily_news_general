@@ -93,3 +93,8 @@ def test_author_bio_with_and_without_line_break():
     for raw in (lead, "I graduated from a local college and joined the supplier in 2017.",
                 'The reporter said, "'+bio+'"', bio+" Sales rose 30%."):
         assert preview_text(raw)==raw
+
+
+def test_interview_with_question_headings_is_not_a_card_wall():
+    text="Industry outlook improved. The company announced a new target.\nWhat changed?\nCapex rose to $900 million.\nWhen?\nNext year.\nWhy?\nOrders grew sharply.\nSubscribe to our newsletter\nCopyright © Example. All rights reserved"
+    assert "Capex rose" in preview_text(text)
