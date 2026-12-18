@@ -493,7 +493,7 @@ def layout(api,cfg,day,now,rows,answers,errors):
     if edits:
         blocks.append(fold("訂正・修正の報道　原文を照合",
                            [block(rich(headline(r),url(r["uid"]),"blue")) for r in edits[:5]]))
-    from src.intelligence_watch_brief import section
+    from src.intelligence_watch_brief import extra_section
     groups=defaultdict(list)
     budget=300000
     for r in extra[:400]:
@@ -501,7 +501,7 @@ def layout(api,cfg,day,now,rows,answers,errors):
         if cost>budget:
             break
         budget-=cost
-        groups[section(r)].append(r)
+        groups[extra_section(r,top)].append(r)
     if extra:
         blocks.append(block(rich(f"ほかの注目記事　{sum(map(len,groups.values()))} / {len(extra)}件"),kind="heading_3"))
     for name,items in groups.items():
@@ -640,7 +640,7 @@ def run(api,area,cfg,db,public,day,now):
                 row["chart"]=comparable(body[0],row["day"] or "日付不明")
     ranked=time.monotonic()
     attach_originals(api,rows)
-    edition=signature(["brief-v1.0.2",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
+    edition=signature(["brief-v1.0.2-navigation",cfg.get("warning"),cfg.get("asof"),rows,sorted((q,a["signal"],a["settings"],a["text"]) for q,a in answers.items() if a.get("pid")),errors])
     if same and log.get("edition")==edition:
         if log.get("archive"):
             for child,expected in ((log["archive"],cfg["digest"]),(log["page"],log["archive"])):
@@ -708,7 +708,12 @@ def run(api,area,cfg,db,public,day,now):
     archive=parent if parent!=cfg["digest"] else None
     parent=cfg["digest"]
     pointer=area/"pointer.json"
-    parts=front(cfg,day,now,pid,rows,answers,errors)
+    # A recovered page retains its edition time. Stamp the dashboard when
+    # switching to the verified page, which may be several minutes later.
+    posted=datetime.now(JST) if cfg.get("live_clock") else now
+    if posted.date()!=day:
+        raise ValueError("day changed before publication")
+    parts=front(cfg,day,posted,pid,rows,answers,errors)
     if not pointer.exists():
         if any(x["type"]=="paragraph" and plain(x).startswith("Today   /") for x in allblocks):
             raise ValueError("check pointer")
@@ -750,6 +755,7 @@ def publish(root,key,now):
         if not stats["ok"] or asof.date()!=now.date() or stats["started"]!=read(root/"watch-run.json")["started"]:
             raise ValueError("awaiting verified upstream")
         cfg["asof"]=asof.strftime("%m/%d %H:%M")
+        cfg["live_clock"]=True
         last=public.execute("select max(finished) from cycle where finished is not null").fetchone()[0]
         if not last or datetime.fromtimestamp(last,JST).date()!=now.date():
             cfg["warning"]="公式資料の当日照合は未完了。記事は上記時刻まで。"

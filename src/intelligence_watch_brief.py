@@ -172,8 +172,10 @@ SECTIONS = (
     ("建設・開発",r"建設計画|建設需要|事前申請|preapplication|planning commission"),
     ("操業・供給リスク",r"事故|操業|休止|停止|火災|閉鎖|shutdown|closur|strike|fire\b|explosion"),
     ("企業戦略・提携",r"提携|買収|売却|出資|統合|撤退|acquir|merger|divest|joint venture|acquisition"),
-    ("投資・設備",r"設備|投資|増設|能力増|新工場|増強|発注|着工|新設|investment|expan|capacity|mill\b|furnace"),
-    ("価格・需給",r"販売|価格|市況|出荷|生産|値上|値下|需要|在庫|price|demand|output|shipment|inventor"),
+    ("投資・設備",r"設備|投資|増設|能力増|新工場|増強|発注|着工|新設|製鉄所|\binvest(?:s|ing|ed|ments?)?\b|expan|capacity|mill\b|furnace"),
+    ("価格・需給",r"販売|価格|市況|出荷|生産|値上|値下|需要|在庫|転嫁|コスト|稼働率|輸[出入]|不足|枯渇|受注|前年同期|price|demand|output|shipment|inventor"),
+    ("金融・企業財務",r"株主|株価|利上げ|利下げ|議決権|資金調達|金利|差し押|黒字|赤字|利益|決算|\b(?:shares?|profits?|earnings|debt|dividends?)\b"),
+    ("政策・国際情勢",r"外相|首脳|協議|停戦|政府|閣議|法案|議会|大統領|制裁|密輸|規制|\b(?:election|policy|government|trade talks)\b"),
     ("技術・新事業",r"技術|開発|実証|新事業|technology|innovati"),
 )
 
@@ -184,6 +186,14 @@ def section(r):
             if re.search(pattern,source,re.I):
                 return name
     return "その他の動き"
+
+
+def extra_section(r,top):
+    # A navigation aid only. Do not infer a shared event or change the ranking.
+    if any(r.get("day") and r["day"]==lead.get("day") and
+           set(r.get("owners",())).intersection(lead.get("owners",())) for lead in top):
+        return "主要記事と同じ企業の報道（別案件を含む）"
+    return section(r)
 
 
 def readable(text):

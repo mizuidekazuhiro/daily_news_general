@@ -112,3 +112,12 @@ def test_units_denial_and_investment_range():
         assert not any(x["stage"]=="CANCELLED" for x in extract(text))
     for text in ("Alpha to invest $3 million to $5 million in a new plant","Firm to invest $12 million, says report later retracted"):
         assert headline(dict(title=text))==text
+
+
+def test_preview_navigation_is_not_deduplication():
+    from src.intelligence_watch_brief import extra_section
+    top=[dict(day="2026-01-01",owners=["a"])]
+    entry=dict(day="2026-01-01",owners=["a","b"],title="利益が赤字に転落")
+    assert "別案件" in extra_section(entry,top)
+    assert extra_section(dict(entry,day="2026-01-02"),top)=="金融・企業財務"
+    assert extra_section(dict(entry,owners=[],title="食品卸のコスト転嫁"),top)=="価格・需給"
