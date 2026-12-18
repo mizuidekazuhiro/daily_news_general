@@ -1,7 +1,7 @@
 {
   "enabled": false,
-  "screen": "gpt-5.4-mini",
-  "analysis": "gpt-5.4",
+  "screen": "gpt-6-luna",
+  "analysis": "gpt-6.2-sol",
   "batch": 12,
   "workers": 2,
   "screen_chars": 850,

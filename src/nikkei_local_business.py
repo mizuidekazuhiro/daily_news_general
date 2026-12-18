@@ -136,7 +136,9 @@ class Business:
         for key, value in os.environ.items():
             if any(word in key for word in ('TOKEN', 'PASSWORD', 'API_KEY', 'SESSION_STATE')) and len(value) >= 8 and value in html:
                 raise ValueError('sensitive_report_refused')
-        if summary.get('fallback_used') and os.environ.get('NIKKEI_ALLOW_FALLBACK_FINAL_REPORT_MAIL', 'false').lower() != 'true':
+        reduced = (options.get("NIKKEI_BRIEFING_STAGE")=="v2" and "<!--nikkei-v2-->" in html
+                   and summary.get("verified_reduction") is True and summary.get("mode") in ("simple","index"))
+        if summary.get('fallback_used') and not reduced and os.environ.get('NIKKEI_ALLOW_FALLBACK_FINAL_REPORT_MAIL', 'false').lower() != 'true':
             raise SetupError('generation_failed')
         return html, summary
 

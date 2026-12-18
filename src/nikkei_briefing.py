@@ -2,16 +2,16 @@
 
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
-from src.nikkei_analysis import analyze, repair
 from src.nikkei_editor import Editor, config
-from src.nikkei_history import get_body, library, watch
+from src.nikkei_history import get_body, library
 from src.nikkei_local_state import atomic_json
 from src.nikkei_mail import message, render
 from src.nikkei_ranking import History, check, grams, ident, rank
-from src.nikkei_review import headlines, revise
+from src.nikkei_review import finalize
 
 
 def compose(items, history, editor, failed=0, load=None):
@@ -27,54 +27,44 @@ def compose(items, history, editor, failed=0, load=None):
         if (a["date"], a["edition"] == "evening") < (day, ed == "evening")
     ]
     for a in items:
-        for key in ("evaluation", "fallback", "reviewed", "partial", "detail", "watch"):
+        for key in ("evaluation", "detail", "fallback", "partial", "watch", "reviewed"):
             a.pop(key, None)
     editor.screen(items)
-    if load:
-        # Limit Notion block reads to candidate titles and matching IDs.
+    if load and editor.mode not in ("blocked", "index"):
+        # Only same-ID or near-title matches, most recent first. Never scan old bodies.
+        from difflib import SequenceMatcher
+
         index = History(past)
+        budget = 12
         for a in items:
-            terms = grams(a["title"])
-            matches = set(index.by_id[ident(a["url"])])
-            for term in terms:
-                matches.update(index.index[term])
-            for i in sorted(matches):
+            candidates = set(index.by_id[ident(a["url"])])
+            for token in grams(a["title"]):
+                candidates.update(index.index[token])
+            for i in sorted(candidates, key=lambda i: past[i]["date"], reverse=True):
                 b = past[i]
-                if not b["body"] and (
-                    ident(a["url"]) == ident(b["url"])
-                    or len(terms & index.tokens[i]) >= 4
+                if (
+                    budget
+                    and not b["body"]
+                    and (
+                        ident(a["url"]) == ident(b["url"])
+                        or SequenceMatcher(None, a["title"], b["title"]).ratio() > 0.8
+                    )
                 ):
                     b["body"] = load(b["page_id"])
-    top, other = rank(items, History(past), ed)
-    analyze(editor, top, other)
-    revise(editor, top)
-    headlines(editor, top)
-    watch(editor, top + other, past, load=load)
-    repair(editor, other)
-    for a in other.copy():
-        if not a["detail"]["fact"]:
-            other.remove(a)
-            a.update(decision="索引", selection="補足情報の検証不成立")
-            for b in a["group"]:
-                b["decision"] = "索引"
-    for a in top:
-        d = a["detail"]
-        if "取得すると発表" in d["fact"] and d["headline"].endswith("取得"):
-            d["headline"] += "へ"
-            d["brief"] = d["brief"].replace("で取得し、", "で取得する方針で、")
-        # News reports should retain the modality of the lead even if the body
-        # also describes an older, already implemented decision.
-        if a["stage"] == "観測報道" and "すると報じた" in a["body"][:180]:
-            d["fact"] = d["fact"].replace("したと報じた", "すると報じた")
-    html = render(items, top, other, day, ed, failed)
+                    budget -= 1
+                    break
+    top, pool = rank(items, History(past), ed)
+    top, other = finalize(editor, items, top, pool)
+    html = render(items, top, other, day, ed, failed, editor)
+
     mail = message(html, editor.cfg["inline_bytes"])
     count = len(items)
     missing = sum(not a["body"] for a in items)
     screened = sum("evaluation" in a for a in items)
     summary = {
         "version": 2,
-        "ranking_version": 2,
-        "analysis_version": 2,
+        "ranking_version": 3,
+        "analysis_version": 3,
         "issue_date": day,
         "edition": ed,
         "acquired": count + failed,
@@ -88,12 +78,29 @@ def compose(items, history, editor, failed=0, load=None):
         "indexed": count,
         "merged": sum(len(a["group"]) for a in items),
         "unclassified": sum(not a["category"] for a in items),
-        "watched": sum("watch" in a for a in items),
         "gpt_attempt_count": len(editor.usage),
-        "final_report_gpt_success": screened == count
-        and all(not a.get("fallback") for a in top),
-        "fallback_used": screened < count
-        or any(a.get("fallback") or a.get("partial") for a in top + other),
+        "final_report_gpt_success": screened == count and editor.mode == "normal",
+        "fallback_used": editor.mode != "normal",
+        "mode": editor.mode,
+        "analysis_trimmed": editor.trimmed,
+        "omitted_passages": editor.rejected,
+        "extractive": sum(bool(a.get("partial")) for a in top),
+        "by_role": {
+            role: {
+                k: sum(u.get(k, 0) or 0 for u in editor.usage if u["role"] == role)
+                for k in ("inputs", "outputs", "reasoning", "cached", "cost", "seconds")
+            }
+            for role in ("screen", "analysis")
+        },
+        "reason": editor.reason or ("output_budget" if editor.trimmed else ""),
+        "budget": editor.balance(),
+        "unprocessed": count - screened,
+        "elapsed_seconds": round(time.monotonic() - editor.started, 3),
+        "rescued": editor.rescues,
+        "sol_candidates": editor.candidates,
+        "summary": editor.conclusions,
+        "insights": editor.insights,
+        "sources": {a["rank"]: a["page_id"] for a in items},
         "cache_hits": editor.hits,
         "usage": editor.usage,
         "subject": str(mail["Subject"]),
@@ -134,7 +141,7 @@ def audit(items):
         a["page_id"]: {
             **{k: a[k] for k in keys if k in a},
             "history": [b["page_id"] for b in a["past"]],
-            "delta": a.get("watch", {}).get("delta", ""),
+            "merged_ids": [x["page_id"] for x in a["group"]],
             "body_present": bool(a["body"]),
         }
         for a in items
@@ -188,12 +195,32 @@ def run_stage(logs, scored):
         {r["url"] for r in inventory}
     ):
         raise ValueError("missing_inventory")
+    if len({row["url"] for row in inventory}) != len(inventory):
+        raise ValueError("duplicate_inventory")
+    for row in inventory:
+        if (
+            row["url"] in saved
+            and row.get("page_id")
+            and row["page_id"].replace("-", "").lower()
+            != saved[row["url"]]["page_id"].replace("-", "").lower()
+        ):
+            raise ValueError("inventory_page_mismatch")
+    if set(saved) != {
+        r["url"]
+        for r in inventory
+        if r["status"] in ("fetched_new", "backfilled_existing", "existing_in_notion")
+    }:
+        raise ValueError("inventory_mismatch")
     if failed < 0 or failed > max(2, len(items) // 8):
         raise ValueError("excessive_fetch_failures")
     if not any(a["body"] for a in items):
         raise ValueError("no_bodies")
     html, _mail, summary = compose(items, past, editor, failed, load=get_body)
-    if (
+    private = state / "briefing" / f"{ed}-{stamp}.json"
+    atomic_json(private, {"summary": summary, "articles": audit(items)})
+    if summary["mode"] == "blocked":
+        raise ValueError(summary["reason"])
+    if summary["mode"] != "index" and (
         not summary["screened"]
         or summary["unclassified"]
         or summary["screened"] < 0.9 * len(items)
@@ -203,8 +230,7 @@ def run_stage(logs, scored):
         raise ValueError("top_body_unavailable")
     if summary["body_failed"] > max(2, len(items) // 8):
         raise ValueError("insufficient_bodies")
-    private = state / "briefing" / f"{ed}-{stamp}.json"
-    atomic_json(private, {"summary": summary, "articles": audit(items)})
+    summary["verified_reduction"] = summary["mode"] in ("simple", "index")
     (logs / "nikkei_final_report.html").write_bytes(html.encode())
     atomic_json(logs / "nikkei_final_report_summary.json", summary)
     return 0

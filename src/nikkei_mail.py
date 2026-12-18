@@ -1,8 +1,6 @@
 """One self-contained checkpoint. Rebuild the same MIME parts on resume."""
 
-import re
 import unicodedata
-from collections import defaultdict
 from datetime import date
 from email.message import EmailMessage
 from html import escape
@@ -47,44 +45,18 @@ def section(n, name):
 def subject(top, day, ed):
     picks = []
     for a in top:
-        s = clean(a["detail"]["short"])
-        # Generic short forms can hide the object or confuse the stage of a deal.
-        if re.search("輸出", a["title"]) and "停止" in s and "輸出" not in s:
-            s = s.replace("停止", ("対中" if "対中" in a["title"] else "") + "輸出停止")
-        if (
-            "検討" in s
-            and not any(x in s for x in ("、", "・"))
-            and "社長" in a["title"]
-        ):
-            actor = a["title"].split("・")[0]
-            if 2 <= len(actor) <= 6 and actor not in s and actor in a["detail"]["fact"]:
-                s = actor + "、" + s
-        if "契約" in s and "統合" in a["title"] and "統合" not in s:
-            s = s.replace("契約", "統合契約")
-        if re.search("取得$", s) and "取得すると発表" in a["detail"]["fact"]:
-            s += "へ"
-        if (
-            not s
-            or len(s) > 21
-            or re.search(r"伯墨|加伯|加墨|墨伯|輸中|^[、。]|[、にをのとがは]$", s)
-        ):
-            continue
-        if len(picks) >= 2 and len("・".join(picks + [s])) > 38:
-            break
-        picks.append(s)
+        s = a["detail"]["short"]
+        if s and len(s) <= 20 and s not in picks and len("・".join(picks + [s])) <= 38:
+            picks.append(s)
         if len(picks) == 3:
             break
-    return (
-        "日経"
-        + ed
-        + "｜"
-        + ("・".join(picks) + "｜" if picks else "")
-        + day.strftime("%m/%d")
+    return f"日経新聞{ed}要約｜{day:%Y/%m/%d}" + (
+        "｜" + "・".join(picks) if picks else ""
     )
 
 
 def index(items):
-    parts = [section(6, "ARTICLE INDEX")]
+    parts = [section(5, "All Articles")]
     for name in CATEGORIES:
         rows = [a for a in items if a["category"] == name]
         if not rows:
@@ -130,7 +102,7 @@ def validate(html, items):
             raise ValueError("index_mapping")
 
 
-def render(items, top, other, day, edition, failed=0):
+def render(items, top, other, day, edition, failed, editor):
     when = date.fromisoformat(day)
     ed = "朝刊" if edition == "morning" else "夕刊"
     weekday = [
@@ -144,7 +116,7 @@ def render(items, top, other, day, edition, failed=0):
     ][when.weekday()]
     title = subject(top, when, ed)
     preview = next(
-        (clean(a["detail"]["brief"]) for a in reversed(top) if a["detail"]["brief"]),
+        (clean(a["detail"]["fact"]) for a in reversed(top) if a["detail"]["fact"]),
         f"{len(items)}記事を収録",
     )
     parts = [
@@ -162,128 +134,77 @@ def render(items, top, other, day, edition, failed=0):
            <div style="border-top:5px solid #111;border-bottom:1px solid #111;padding:12px 0">""",
         f'<div style="{SMALL};letter-spacing:1px">{when:%Y.%m.%d}　{weekday}</div>',
         f'<h1 style="margin:3px 0 5px;font:bold 30px/1.4 {SERIF}">日経新聞　{ed}</h1>',
-        f'<div style="{SMALL};letter-spacing:1px">{len(items)} ARTICLES　|　{len(top)} TOP STORIES</div></div>',
+        f'<div style="{SMALL};letter-spacing:1px">{len(items)} ARTICLES　|　{len(top)} KEY NEWS</div></div>',
     ]
     if failed:
         parts.append(
             f'<p style="{SMALL}">本文取得に失敗した{failed}件は保存記事数に含みません。</p>'
         )
-    if any(not a.get("evaluation") for a in items):
+
+    missing = sum(not a["body"] for a in items)
+    if missing:
         parts.append(
-            f'<p style="{SMALL}">AI一次評価に欠落があります。該当分は暫定評価です。</p>'
+            f'<p style="{SMALL}">本文未取得の{missing}件は索引に収録しています。</p>'
         )
+    if editor.mode != "normal":
+        notice = {
+            "simple": "簡易版　一次評価と事実要約のみ",
+            "index": "予算制限・AI分析なし",
+            "blocked": "検証用・配信停止",
+        }[editor.mode]
+        parts.append(f'<p style="{TEXT}">{notice}</p>')
+
+    def paragraph(text):
+        parts.append(f'<p style="{TEXT}">{escape(text)}</p>')
+
+    def sources(rows):
+        parts.append(f'<p style="{SMALL}">{"　".join(rows)}</p>')
+
+    def related(a):
+        return [refs(a)] + [link(b["url"], b["title"]) for b in a["group"]]
+
+    by_id = {a["rank"]: a for a in items}
+
+    def evidence(item):
+        sources([link(by_id[i]["url"], by_id[i]["title"]) for i in item["ids"]])
+
+    if editor.conclusions:
+        parts.append(section(1, "Executive Summary"))
+        for row in editor.conclusions:
+            paragraph(row["text"])
     if top:
-        parts.append(section(1, "TODAY'S BRIEF"))
+        parts.append(section(2, "Key News"))
         for a in top:
-            text = a["detail"]["brief"] or a["title"]
-            if re.search(r"ショートトン", text) and re.search(r"\dトン", text):
-                text = a["title"]
-            if len(text) > 52 and "。" in text and len(text.split("。")[0]) >= 24:
-                text = text.split("。")[0] + "。"
+            d = a["detail"]
             parts.append(
-                f'<p style="{TEXT};{RULE};padding-top:8px"><b>【{escape(a["label"])}】</b>{escape(clean(text))}</p>'
+                f'<h3 style="{RULE};padding-top:14px;font-size:20px;line-height:1.5;margin:20px 0 8px">{escape(a["title"])}</h3>'
             )
-        parts.append(section(2, "TOP STORIES"))
-    for i, a in enumerate(top, 1):
-        d = a["detail"]
-        label = "　".join([f"{i:02}", a["label"], a["stage"], a["status"]])
-        parts.append(
-            f'<div style="{SMALL};{RULE};padding-top:16px;letter-spacing:.6px">{escape(label)}</div>'
-        )
-        parts.append(
-            f'<h3 style="font-size:21px;line-height:1.55;margin:4px 0 12px">{escape(clean(d["headline"] or a["title"]))}</h3>'
-        )
-        if a.get("fallback") or a.get("partial"):
-            parts.append(
-                f'<p style="{SMALL}">'
-                + (
-                    "分析未完了。原文抜粋"
-                    if a.get("fallback")
-                    else "分析の一部を検証できず省略"
-                )
-                + "</p>"
-            )
-        for field, name in [
-            ("fact", ""),
-            ("context", "背景"),
-            ("change", "変化"),
-            ("impact", "事業への影響・AI分析"),
-            ("watch", "判断のポイント"),
-        ]:
-            if d[field]:
-                lead = f'<b style="font-size:14px">{name}　</b>' if name else ""
-                parts.append(f'<p style="{TEXT}">{lead}{escape(clean(d[field]))}</p>')
-        parts.append(f'<p style="{SMALL};margin:12px 0 26px">' + refs(a))
-        for b in a["group"]:
-            parts.append("<br>関連記事　" + refs(b))
-        for b in a["past"][:1]:
-            parts.append("<br>既報　" + link(b["url"], b["date"] + "　" + b["title"]))
-        parts.append("</p>")
-    figures = []
-    for a in top + other:
-        if a.get("fallback"):
-            continue
-        for f in a["detail"]["figures"]:
-            if not any(
-                g["name"] == f["name"] or g["value"] == f["value"] for g, _ in figures
-            ):
-                figures.append((f, a))
-    if figures:
-        parts.extend(
-            [
-                section(3, "KEY FIGURES"),
-                TABLE.replace("<table ", '<table class="fig" '),
-                "<tr>",
-            ]
-        )
-        for h in ("指標", "今回", "比較", "読み方"):
-            parts.append(f'<th scope="col" style="{CELL}">{h}</th>')
-        parts.append("</tr>")
-        for f, a in figures:
-            parts.append("<tr>")
-            for k in ("name", "value", "compare", "note"):
-                cell = link(a["url"], f[k]) if k == "name" else escape(f[k] or "—")
-                if k == "name" and a["label"] not in f[k] and len(a["label"]) <= 8:
-                    cell = escape(a["label"]) + "　" + cell
-                if k == "value":
-                    cell = "<b>" + cell + "</b>"
-                parts.append(
-                    f'<td style="{CELL};font-variant-numeric:tabular-nums">{cell}</td>'
-                )
-            parts.append("</tr>")
-        parts.append("</table>")
+            if a["status"] == "UPDATE":
+                parts.append(f'<div style="{SMALL}">続報</div>')
+            if a.get("partial"):
+                parts.append(f'<div style="{SMALL}">原文抜粋</div>')
+            paragraph(d["fact"])
+            if d.get("analysis"):
+                parts.append(f'<div style="{SMALL};font-weight:bold">分析</div>')
+                paragraph(d["analysis"])
+            links = related(a)
+            if a["past"] and a["status"] == "UPDATE":
+                b = a["past"][0]
+                links.append(link(b["url"], "前報 " + b["date"]))
+            sources(links)
+    if editor.insights:
+        parts.append(section(3, "Insights"))
+        for row in editor.insights:
+            paragraph(row["text"])
+            evidence(row)
     if other:
-        parts.append(section(4, "OTHER NEWS"))
-        by_category = defaultdict(list)
+        parts.append(section(4, "Discovery"))
         for a in other:
-            by_category[a["category"]].append(a)
-        for category, rows in by_category.items():
             parts.append(
-                f'<h3 style="{RULE};font-size:17px;padding-top:10px;margin:18px 0 6px">{category}</h3>'
+                f'<h3 style="font-size:17px;line-height:1.6;margin:18px 0 6px">{escape(a["title"])}</h3>'
             )
-            for a in rows:
-                detail = ("原文抜粋　" if a.get("fallback") else "") + clean(
-                    a["detail"]["fact"]
-                )
-                parts.append(
-                    f'<p style="{TEXT}">{escape(detail)}　<span style="{SMALL}">'
-                    + link(a["url"], "原文")
-                )
-                for b in a["group"]:
-                    parts.append("　" + link(b["url"], "関連"))
-                parts.append("</span></p>")
-    watch = [a for a in top + other if a.get("watch")]
-    if watch:
-        parts.append(section(5, "WATCHLIST"))
-        for a in watch:
-            b = a["watch"]["prior"]
-            parts.append(
-                f'<p style="{TEXT}">{escape(a["watch"]["delta"])}<br><span style="{SMALL}">'
-                + link(b["url"], b["date"] + "　" + b["title"])
-                + "　"
-                + link(a["url"], "今回")
-                + "</span></p>"
-            )
+            paragraph(a["selection"])
+            sources(related(a))
     parts.extend(
         [
             CUT,
@@ -313,7 +234,7 @@ def message(html, threshold):
         idx, after = rest.split(TAIL)
         body = (
             before
-            + section(6, "ARTICLE INDEX")
+            + section(5, "All Articles")
             + "全記事の原文とNotionへのリンクは添付の索引をご覧ください。"
             + after
         )

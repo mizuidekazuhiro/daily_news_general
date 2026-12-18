@@ -2,11 +2,9 @@ import json
 import smtplib
 from email import message_from_string
 from email.policy import default
-from types import SimpleNamespace
 
 import pytest
 
-from scripts.nikkei_score_articles import relevant_rule
 from src.nikkei_analysis import figures, supported
 from src.nikkei_briefing import compose
 from src.nikkei_editor import Editor, config
@@ -33,23 +31,6 @@ def row(
     }
 
 
-@pytest.mark.parametrize(
-    "tag,title",
-    [
-        ("Steel Plant Investment", "設備投資と機械受注"),
-        ("製鉄所の設備投資", "設備投資のうちソフトウェアの比率が上昇"),
-        ("データセンター由来の鋼材需要", "AIで書類作成を自動化"),
-        ("JV・買収・提携", "地域の観光団体が提携"),
-        ("Policy/Tariff", "米国の政策を学ぶ"),
-        ("政策支援・補助金", "自転車用具の補助金"),
-        ("決算だけで投資文脈なし", "決算発表の前に輸出停止を決定"),
-    ],
-)
-def test_context(tag, title):
-    assert not relevant_rule(tag, title, "")
-    assert relevant_rule("製鉄所の設備投資", "製鉄所が電炉設備の増設を発表", "")
-
-
 def test_global_event_and_investment_cluster():
     rows = [
         row(1, "設備ストックの現状"),
@@ -59,11 +40,11 @@ def test_global_event_and_investment_cluster():
     rows[2]["evaluation"] = {
         "category": 9,
         "stage": "速報",
-        "points": [0, 25, 18, 2, 10],
+        "points": [25, 15, 0, 10, 7, 4],
     }
     top, _other = rank(rows, History([]), "evening")
     assert rows[2] in top
-    assert sum(len(a["group"]) for a in rows) == 1
+    assert all(a["score"] is None for a in rows[:2])
     assert all(r["category"] == "経済・金融・市況" for r in rows[:2])
 
 
@@ -78,30 +59,6 @@ def test_duplicate_and_real_update():
     assert ident(new["url"]) == ident(repeat["url"])
     rank([new], History([dict(old, date="2026-11-21")]), "evening")
     assert new["status"] == "NEW"
-
-
-@pytest.mark.parametrize(
-    "data", ["", "{}", "null", "{", TimeoutError(), RuntimeError("API")]
-)
-def test_model_failures_and_resume(tmp_path, monkeypatch, data):
-    monkeypatch.setattr("src.nikkei_editor.time.sleep", lambda s: None)
-    calls = []
-
-    def create(**kw):
-        calls.append(kw)
-        if isinstance(data, Exception):
-            raise data
-        return SimpleNamespace(usage=None, status="completed", output_text=data)
-
-    client = SimpleNamespace(responses=SimpleNamespace(create=create))
-    editor = Editor(tmp_path, dict(config(), max_calls=3), client)
-    a = row()
-    html, mail, m = compose([a], [], editor)
-    assert len(calls) == 3 and m["fallback_used"] and m["screened"] == 0
-    assert "原文抜粋" in html and "事業への影響・AI分析" not in html
-    assert mail.get_body(("plain",)) and mail.get_body(("html",))
-    editor.save("done", {"ok": 1})
-    assert Editor(tmp_path, config(), offline=True).lookup("done") == {"ok": 1}
 
 
 def test_bad_number_unit_or_markup():
@@ -187,18 +144,11 @@ def test_v2_stage_and_smtp_boundary(tmp_path, monkeypatch):
     }.items():
         (logs / f"nikkei_{name}.json").write_text(json.dumps(val))
     monkeypatch.setattr(v2, "library", lambda *args: ([a], []))
-    monkeypatch.setattr(
-        Editor,
-        "screen",
-        lambda self, items: items[0].update(
-            evaluation={
-                "category": 0,
-                "stage": "正式発表",
-                "points": [30, 18, 12, 13, 7],
-            }
-        ),
-    )
-    monkeypatch.setattr(Editor, "ask", lambda *args: None)
+
+    def no_budget(self, items):
+        self.mode, self.reason = "index", "issue_budget"
+
+    monkeypatch.setattr(Editor, "screen", no_budget)
     assert run_nikkei_final_report.main() == 0
     html = (logs / "nikkei_final_report.html").read_text(encoding="utf8")
     assert "本文取得に失敗した1件" in html
@@ -239,7 +189,7 @@ def test_v2_stage_and_smtp_boundary(tmp_path, monkeypatch):
     assert (
         len(seen) == 1 and seen[0].get_body(("plain",)) and seen[0].get_body(("html",))
     )
-    assert str(seen[0]["Subject"]).startswith("日経夕刊")
+    assert str(seen[0]["Subject"]).startswith("日経新聞夕刊要約｜")
 
 
 def test_forecast_note_does_not_override_reported_change():

@@ -289,6 +289,10 @@ def main() -> int:
     if os.getenv("NIKKEI_BRIEFING_STAGE") == "v2":
         from src.nikkei_briefing import run_stage
         return run_stage(logs, data)
+    # Once opted in, a direct/unmarked legacy launch must not spend outside the journal.
+    from src.nikkei_editor import config as briefing_config
+    if briefing_config()["enabled"]:
+        raise ValueError("adapter_required")
     norm = [_normalize_article(a) for a in data]
     norm = _merge_notion_fields(norm, _load_notion_map(logs / "nikkei_save_results.json"))
 

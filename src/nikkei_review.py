@@ -1,107 +1,171 @@
-"""Second editorial pass. No model-generated links, article ordering or HTML."""
+"""One edition decision. Model IDs are scoped to this request, never URLs."""
 
-import re
-from concurrent.futures import ThreadPoolExecutor
+from src.nikkei_analysis import clean, fact, safe, supported
+from src.nikkei_editor import INT, POLICY, STR, array, excerpt, obj
 
-from src.nikkei_analysis import FIELDS, material, validate_detail
-from src.nikkei_editor import POLICY
-
-COPY = (
+PROMPT = (
     POLICY
     + """
-あなたは経済紙の校閲者。下書きの原文と異なる固有名詞、日付、因果、数値、進捗を訂正。主語の抜けを直し、短く自然な記事へ全面編集する。
-JSON {"rows":[{"i":0,"short":"","brief":"","headline":"","fact":"","context":"","change":"","impact":"","watch":""}]}。入力順。全件。
-shortはメール件名用の主体入りのニュース14字以内。国の難解な略記不可。briefは冒頭用に主体・変化・数字を含め40〜52字。headlineは具体的な短い見出し。報道・検討・方針・予定を件名、冒頭、見出し、事実の全てで厳密に保持。
-factに最重要事実、contextに背景、changeに以前との相違。過去記事は与えていない。数字・通貨・単位は原文と同表記、日付を補わない。30日発表など紙面日より後で月の指定がない日付は省く。発表と実行を区別。
-impactは誰の価格、交渉、取引条件がなぜ変わりうるかと反対材料。鋼材への安易な波及は禁止。watchには次の具体的な確認と判断を変える条件。各欄1〜2文、重要テーマは合計450〜550字、通常は計250〜350字。空疎な評価や反復を避け、意味が薄い欄は空文字。"""
+朝刊は当日の全体像、夕刊は朝以降の変更を優先。excludeのIDは比較専用で出力禁止。候補はID、点数、既報区分、事実、抜粋。全見出しからも重大な見落としを救済。選外でよい時は無理に埋めない。
+keyは掲載順のID（朝10〜15、夕3〜7目安）。deepは最重要1〜3件のIDと、反証条件・次の確認材料を含む事業への影響分析。記事要約は繰り返さない。
+summaryは何が変わりなぜ重要か。insightsは異なる複数の根拠から、収益・資本コスト・商流等への波及と判断を変える条件。各最大3点、idsは根拠ID。推論は条件付き。根拠不足なら空配列。"""
+)
+ITEM = obj(ids=array(INT), text=STR)
+SCHEMA = obj(
+    key=array(INT),
+    deep=array(obj(i=INT, text=STR)),
+    summary=array(ITEM),
+    insights=array(ITEM),
 )
 
 
-def revise(editor, top):
-    def batch(rows):
-        data = [
-            {
-                "i": i,
-                "source": material(a, 4000),
-                "draft": {k: a["detail"][k] for k in FIELDS},
-                "edition": a["edition"],
-                "stage": a["stage"],
-                "important": a["score"] >= 82,
-            }
-            for i, a in enumerate(rows)
+def finalize(editor, items, top, pool):
+    edition = items[0]["edition"]
+    all_rows = top + pool
+    if editor.mode in ("index", "blocked"):
+        return [], []
+    for a in all_rows:
+        a["detail"] = {"fact": fact(a), "short": safe(a, a["evaluation"]["short"])}
+    valid = {a["rank"]: a for a in all_rows if a["body"] and a["detail"]["fact"]}
+    initial = {a["rank"] for a in top}
+    if any(not a["body"] for a in top):
+        editor.mode, editor.reason = "blocked", "top_body_unavailable"
+    for a in all_rows:
+        if a["rank"] not in valid and a["body"]:
+            a["selection"] = "事実要約の根拠不足"
+    top = [a for a in top if a["rank"] in valid]
+    if editor.mode == "normal" and valid:
+        # Interleave boundary, public-interest, uncertainty and Discovery candidates.
+        extras = [a for a in pool if a["rank"] in valid]
+        groups = [
+            [a for a in extras if a["major"]],
+            extras,
+            [a for a in extras if a["stage"] in ("検討", "観測報道", "速報")],
+            [a for a in extras if a["points"][2] <= 6],
         ]
-        key = editor.key("screen", COPY, data)
+        candidates = top.copy()
+        for i in range(len(extras)):
+            for group in groups:
+                if i < len(group) and group[i] not in candidates:
+                    candidates.append(group[i])
+            if len(candidates) >= (26 if edition == "morning" else 16):
+                break
+        editor.candidates = [a["rank"] for a in candidates]
+        data = {
+            "edition": edition,
+            "candidates": [
+                [
+                    a["rank"],
+                    a["score"],
+                    a["status"],
+                    a["detail"]["fact"],
+                    excerpt(excerpt(a["body"], editor.cfg["analysis_chars"]), 110)
+                    if j < 6
+                    else "",
+                ]
+                for j, a in enumerate(candidates)
+            ],
+            "headlines": [[a["rank"], a["title"][:46]] for a in items],
+            "exclude": [a["rank"] for a in items if a["rank"] not in valid],
+        }
 
-        def valid(r):
-            if [x["i"] for x in r["rows"]] != list(range(len(rows))):
-                raise ValueError("review_coverage")
-            return r["rows"]
+        def validate(result):
+            ids = result["key"]
+            dropped = 0
+            if (
+                not isinstance(ids, list)
+                or len(ids) > (15 if edition == "morning" else 7)
+                or len(set(ids)) != len(ids)
+                or any(type(i) != int or i not in valid for i in ids)
+            ):
+                raise ValueError("key_ids")
+            seen = {clean(a["detail"]["fact"]) for a in valid.values()}
+            accepted = {}
+            for name in ("deep", "summary", "insights"):
+                rows = result[name]
+                if not isinstance(rows, list) or len(rows) > 3:
+                    raise ValueError("count")
+                accepted[name] = []
+                for row in rows:
+                    refs = [row["i"]] if name == "deep" else row["ids"]
+                    if (
+                        not isinstance(refs, list)
+                        or any(type(i) != int or i not in valid for i in refs)
+                        or len(set(refs)) != len(refs)
+                        or len(refs) < (2 if name == "insights" else 1)
+                        or (name == "deep" and refs[0] not in ids)
+                    ):
+                        raise ValueError("source_ids")
+                    text = row["text"]
+                    src = "\n".join(
+                        valid[i]["title"] + "\n" + valid[i]["body"] for i in refs
+                    )
+                    if not supported(text, src) or clean(text) in seen:
+                        dropped += 1
+                        continue
+                    if (
+                        name == "summary"
+                        and len(refs) == 1
+                        and not safe(valid[refs[0]], text)
+                    ):
+                        dropped += 1
+                        continue
+                    seen.add(clean(text))
+                    accepted[name].append({"ids": refs, "text": text})
+            if len({row["ids"][0] for row in accepted["deep"]}) != len(
+                accepted["deep"]
+            ):
+                raise ValueError("duplicate_analysis")
+            editor.rejected = dropped
+            return ids, accepted
 
-        results = editor.lookup(key)
-        if results is None:
-            results = editor.ask("screen", COPY, data, 3600, valid)
-            if results:
-                editor.save(key, results)
-        for a, x in zip(rows, results or []):
-            edited = validate_detail(x, a)
-            if not all(edited[k] for k in ("fact", "impact", "watch")):
-                continue
-            edited["figures"] = a["detail"]["figures"]
-            for k in ("short", "headline", "brief"):
-                edited[k] = edited[k] or a["detail"][k]
-            a["detail"] = edited
-            a["reviewed"] = True
-            a.pop("partial", None)
-            a.pop("fallback", None)
-
-    with ThreadPoolExecutor(editor.cfg["workers"]) as pool:
-        list(pool.map(batch, [top[i : i + 3] for i in range(0, len(top), 3)]))
-
-
-DESK = (
-    POLICY
-    + """
-全体編集。各記事に件名案short（12〜17字）と速報欄brief（40〜55字）を作る。JSON {"rows":[{"i":0,"short":"","brief":""}]}。
-全件を順番通り。主語＋何がどう変わるか。難解な略語や名詞羅列を避け、企業や国名と対象を残す。例として「A社、B工場取得へ」のように今後の予定は「へ」「方針」、検討・調整・報道・大筋合意は明記。正式発表と取得完了を区別。
-貿易赤字は金額と期間。複数国の連携は何のためかを明示。半導体は輸出先と一時停止か恒久かを区別。出資は誰が何に投じるか。契約締結と事業統合の期日を混同しない。
-異なる時点・単位の数値を対比しない。下書きの意味を再検証して、原文にない数値や日付は一切補わない。"""
-)
-
-
-def headlines(editor, top):
-    if not top:
-        return
-    data = [
-        {"i": i, "title": a["title"], "lead": a["body"][:600], "stage": a["stage"]}
-        for i, a in enumerate(top)
-    ]
-    key = editor.key("analysis", DESK, data)
-
-    def validate(result):
-        if [x["i"] for x in result["rows"]] != list(range(len(top))):
-            raise ValueError("headline_coverage")
-        return result["rows"]
-
-    rows = editor.lookup(key)
-    if rows is None:
-        rows = editor.ask("analysis", DESK, data, 2100, validate)
-        if rows:
-            editor.save(key, rows)
-    for a, row in zip(top, rows or []):
-        if a.get("fallback"):
+        result = editor.issue(PROMPT, data, SCHEMA, validate)
+        if result is not None:
+            ids, accepted = result
+            top = [valid[i] for i in ids]
+            editor.rescues = len(set(ids) - initial)
+            editor.conclusions = accepted["summary"]
+            editor.insights = accepted["insights"]
+            for d in accepted["deep"]:
+                valid[d["ids"][0]]["detail"]["analysis"] = d["text"]
+            if top and (not editor.conclusions or not accepted["deep"]):
+                editor.mode, editor.reason = "blocked", "incomplete_analysis"
+    elif editor.mode == "normal" and initial:
+        editor.mode, editor.reason = "blocked", "no_supported_facts"
+    for a in top:
+        a.update(
+            decision="TOP",
+            selection=(
+                "号全体の比較で救済"
+                if a["rank"] not in initial
+                else "影響と新規性で選定"
+            )
+            + "・"
+            + a["reason"],
+        )
+    for a in valid.values():
+        if a["decision"] == "索引":
+            a["selection"] = (
+                (
+                    "速報性・追加価値を比較して選外"
+                    if a["rank"] in initial or a["major"]
+                    else "他分野と比較して選外"
+                )
+                + "・"
+                + a["reason"]
+            )
+    discovery = []
+    for a in sorted(valid.values(), key=lambda a: a["rank"]):
+        if a in top or a["points"][2] > 10:
             continue
-        checked = validate_detail(row, a)
-        for field in ("short", "brief"):
-            # Avoid replacing a grounded figure with a vague paraphrase.
-            if not checked[field]:
-                continue
-            if field == "brief":
-                pattern = r"\d+[年月円%億万]"
-                old_count = len(re.findall(pattern, a["detail"].get("brief", "")))
-                if len(re.findall(pattern, checked[field])) < old_count:
-                    continue
-                if a["stage"] == "観測報道" or re.search(
-                    "方針示す$|を視野$|規制に沿い", checked[field]
-                ):
-                    continue
-            a["detail"][field] = checked[field]
+        why = safe(a, a["evaluation"]["discovery"])
+        if not why or clean(why) in (clean(a["title"]), clean(a["detail"]["fact"])):
+            continue
+        a.update(decision="DISCOVERY", selection=why)
+        discovery.append(a)
+        if len(discovery) == 3:
+            break
+    for a in top + discovery:
+        for b in a["group"]:
+            b["decision"] = a["decision"] + "統合"
+    return top, discovery
