@@ -94,6 +94,16 @@ def test_backfill_cutoff_is_before_last_slot():
     with pytest.raises(RuntimeError):window(datetime.fromisoformat("2026-12-24T18:42:00+09:00"),trial)
 
 
+def test_front_preserves_vertical_navigation():
+    keys=["database","companies","projects","report"]
+    ids=[str(uuid4()) for _ in range(5)]
+    now=datetime(2026,2,28,10)
+    runs=d.front(dict(zip(keys,ids[1:])),now.date(),now,ids[0],[],{},[])
+    tail=[r["text"] for r in runs[-5:]]
+    assert [x["content"] for x in tail]==["\n\n詳細・週次・月次","\n調査の追加","\n企業","\n案件","\n稼働状態"]
+    assert [x["link"]["url"] for x in tail]==list(map(d.url,ids))
+
+
 def test_units_denial_and_investment_range():
     from src.intelligence_watch_reading import mentions,extract
     from src.intelligence_watch_brief import headline

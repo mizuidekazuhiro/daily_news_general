@@ -551,11 +551,12 @@ def front(cfg,day,now,pid,rows,answers,errors):
         runs.extend([rich("\n\n"+a["title"],url(a["pid"]),"green",True),rich("\n"+a["change"])])
     if extra:
         runs.append(rich("\n\n分野別に読む　ほか"+str(len(extra))+"件",url(pid),"blue"))
-    runs.extend([rich("\n\n本日の詳細・期間比較",url(pid),"blue",True),
-                 rich("　調査の追加",url(cfg["database"]),"green",True)])
+    # Keep navigation on separate lines, including on narrow displays.
+    runs.extend([rich("\n\n詳細・週次・月次",url(pid),"blue",True),
+                 rich("\n調査の追加",url(cfg["database"]),"green",True)])
     for name,k in [("企業","companies"),("案件","projects"),("稼働状態","report")]:
         if cfg.get(k):
-            runs.append(rich("　"+name,url(cfg[k]),"gray"))
+            runs.append(rich("\n"+name,url(cfg[k]),"gray"))
     return runs
 
 
