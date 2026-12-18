@@ -499,7 +499,6 @@ def followups(db,plans,hits,now):
     # The queue is keyed by topic, while priority restoration looks up each
     # article across all topics. Avoid rescanning the whole ledger per lead.
     db.execute("CREATE INDEX IF NOT EXISTS followup_by_article ON rq_followup(uid,rank)")
-    db.execute("CREATE INDEX IF NOT EXISTS hits_by_article ON rq_hit(uid)")
     todo={}
     for topic,plan in plans.items():
         rule=rules[topic]
