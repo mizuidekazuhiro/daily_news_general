@@ -150,14 +150,18 @@ def screen_rows(result, size):
     if len(rows) != size or {r["i"] for r in rows} != set(range(size)):
         raise ValueError("screen_ids")
     for r in rows:
+        if type(r["category"]) is not int or not 0 <= r["category"] < len(CATEGORIES):
+            raise ValueError("screen_category")
+        if not (
+            isinstance(r["points"], list)
+            and len(r["points"]) == len(LIMITS)
+            and all(type(p) is int and 0 <= p <= m for p, m in zip(r["points"], LIMITS))
+        ):
+            raise ValueError("screen_points")
         if not (
             type(r["i"]) is int
-            and type(r["category"]) is int
-            and 0 <= r["category"] < len(CATEGORIES)
             and r["stage"] in STAGES
             and type(r["urgent"]) is bool
-            and len(r["points"]) == 6
-            and all(type(p) is int and 0 <= p <= m for p, m in zip(r["points"], LIMITS))
             and all(
                 isinstance(r[k], str)
                 for k in (
@@ -257,18 +261,22 @@ class Editor:
             self.reason = "billing_unavailable"
             return []
 
-    def ask(self, role, req, hold):
+    def ask(self, role, req, hold, *, entry=None):
         if req["model"] != hold[2] or upper(req) != hold[3]:
             raise ValueError("reservation_mismatch")
-        entry = {
-            "role": role,
-            "model": req["model"],
-            "effort": req["reasoning"]["effort"],
-            "input_bound": hold[3],
-            "max_output": hold[4],
-            "reservation": hold[-1] / JPY,
-            "status": "unknown",
-        }
+        if entry is None:
+            entry = {}
+        entry.update(
+            {
+                "role": role,
+                "model": req["model"],
+                "effort": req["reasoning"]["effort"],
+                "input_bound": hold[3],
+                "max_output": hold[4],
+                "reservation": hold[-1] / JPY,
+                "status": "unknown",
+            }
+        )
         self.usage.append(entry)
         t = time.monotonic()
         try:
@@ -293,6 +301,11 @@ class Editor:
                 and (res.model == hold[2] or res.model.startswith(hold[2] + "-")),
             )
             entry.update(cost=amount / JPY, status="invalid_response")
+            if res.status == "incomplete" and (
+                getattr(getattr(res, "incomplete_details", None), "reason", None)
+                == "max_output_tokens"
+            ):
+                entry["validation"] = "output_limit"
             if res.status == "completed":
                 result = json.loads(res.output_text)
                 entry["status"] = "parsed"
@@ -314,55 +327,126 @@ class Editor:
 
     def screen(self, items):
         schema = screen_format()
+        repair = screen_format()
+        props = repair["properties"]["rows"]["items"]["properties"]
+        del props["points"]
+        props["category"] = {"type": "integer", "enum": list(range(len(CATEGORIES)))}
+        props["axes"] = obj(
+            **{
+                k: {"type": "integer", "enum": list(range(v + 1))}
+                for k, v in zip("abcdef", LIMITS)
+            }
+        )
+        repair["properties"]["rows"]["items"]["required"] = list(props)
+        prompts = [
+            SCREEN,
+            SCREEN + "\npointsの代わりにaxesのa,b,c,d,e,fを上記6軸の順で出力。"
+            "iは各入力の先頭の整数をそのまま使う。whyは25字以内。factは60字程度。",
+        ]
+
+        def make(data, retry):
+            return request(
+                self.cfg["screen"],
+                prompts[retry],
+                data,
+                "none",
+                repair if retry else schema,
+            )
+
         pending = []
         for a in items:
             data = [a["title"], excerpt(a["body"], self.cfg["screen_chars"])]
-            key = digest(
-                [
-                    request(self.cfg["screen"], SCREEN, data, "none", schema),
-                    digest(a["body"]),
-                ]
-            )
-            old = self.lookup(key)
+            body_hash = digest(a["body"])
+            keys = [digest([make(data, retry), body_hash]) for retry in (0, 1)]
+            old = self.lookup(keys[0]) or self.lookup(keys[1])
             if old:
                 a["evaluation"] = screen_rows({"rows": [dict(old, i=0)]}, 1)[0]
             else:
-                pending.append((a, key, data))
-        size = self.cfg["batch"]
-        batches = [pending[i : i + size] for i in range(0, len(pending), size)]
-        requests = [
-            (
-                request(
-                    self.cfg["screen"],
-                    SCREEN,
-                    [[i, *x[2]] for i, x in enumerate(batch)],
-                    "none",
-                    schema,
-                ),
-                len(batch) * 245 + 80,
-            )
-            for batch in batches
-        ]
-        holds = self.plan("screen", requests, len(pending))
-        if pending and not holds:
-            self.mode = "index" if self.reason == "issue_budget" else "blocked"
-            for a in items:
-                a.pop("evaluation", None)
-            return
+                pending.append((a, keys, data))
 
-        def batch_run(batch, pair, h):
-            try:
-                rows = screen_rows(self.ask("screen", pair[0], h), len(batch))
-            except (ValueError, TypeError, KeyError):
+        def run(todo, retry):
+            size = min(6, self.cfg["batch"]) if retry else self.cfg["batch"]
+            batches = [todo[i : i + size] for i in range(0, len(todo), size)]
+            requests = [
+                (
+                    make([[i, *x[2]] for i, x in enumerate(batch)], retry),
+                    len(batch) * (440 if retry else 360) + 160,
+                )
+                for batch in batches
+            ]
+            # Retry charges use fresh holds, without counting the same articles twice.
+            holds = self.plan("screen", requests, 0 if retry else len(todo))
+            if not holds:
+                self.mode = (
+                    "index"
+                    if not retry and self.reason == "issue_budget"
+                    else "blocked"
+                )
+                if not retry:
+                    for a in items:
+                        a.pop("evaluation", None)
+                return []
+
+            def batch_run(batch, pair, h):
+                entry = {"batch_size": len(batch), "repair": bool(retry)}
+                result = self.ask("screen", pair[0], h, entry=entry)
+                if result is None:
+                    # Do not retry unknown charges, transport failures or malformed JSON.
+                    return batch if entry.get("validation") == "output_limit" else []
+                rows = result.get("rows") if isinstance(result, dict) else None
+                if not isinstance(rows, list) or not rows:
+                    entry["validation"] = "screen_schema"
+                    return []
+                if (
+                    len(rows) != len(batch)
+                    or any(
+                        not isinstance(r, dict) or type(r.get("i")) is not int
+                        for r in rows
+                    )
+                    or {r["i"] for r in rows} != set(range(len(batch)))
+                ):
+                    entry["validation"] = "screen_ids"
+                    return batch
+                missing = []
+                for r in sorted(rows, key=lambda x: x["i"]):
+                    i = r["i"]
+                    a, keys, _ = batch[i]
+                    try:
+                        if retry:
+                            axes = r.pop("axes")
+                            if not isinstance(axes, dict) or set(axes) != set("abcdef"):
+                                raise ValueError("screen_points")
+                            r["points"] = [axes[k] for k in "abcdef"]
+                        screen_rows({"rows": [dict(r, i=0)]}, 1)
+                    except (ValueError, TypeError, KeyError) as exc:
+                        code = str(exc)
+                        entry["validation"] = (
+                            code
+                            if code in ("screen_points", "screen_category")
+                            else "screen_schema"
+                        )
+                        missing.append(batch[i])
+                        continue
+                    self.save(keys[retry], r)
+                    a["evaluation"] = r
+                entry["validated"] = len(batch) - len(missing)
+                return missing
+
+            with ThreadPoolExecutor(max_workers=min(2, self.cfg["workers"])) as pool:
+                return [
+                    x
+                    for group in pool.map(batch_run, batches, requests, holds)
+                    for x in group
+                ]
+
+        if pending:
+            recover = run(pending, 0)
+            if self.mode != "normal":
                 return
-            for (a, key, _), r in zip(batch, rows):
-                self.save(key, r)
-                a["evaluation"] = r
-
-        with ThreadPoolExecutor(max_workers=min(2, self.cfg["workers"])) as pool:
-            list(pool.map(batch_run, batches, requests, holds))
+            if recover and len(recover) == sum("evaluation" not in a for a in items):
+                run(recover, 1)
         if any("evaluation" not in a for a in items):
-            self.mode, self.reason = "blocked", "screen_failure"
+            self.mode, self.reason = "blocked", self.reason or "screen_failure"
 
     def issue(self, prompt, data, schema, validate):
         if self.analysis_requested:

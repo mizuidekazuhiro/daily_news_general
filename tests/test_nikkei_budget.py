@@ -141,6 +141,82 @@ def test_no_retry_or_silent_fallback(tmp_path, failure):
     )
 
 
+def test_screen_batch_recovery(tmp_path):
+    # One complete batch, one output cutoff, two with an invalid axis or category.
+    class Mixed(Fake):
+        def create(self, **kw):
+            response = super().create(**kw)
+            batch = json.loads(kw["input"])
+            first = batch[0][1]
+            if (
+                "axes"
+                in kw["text"]["format"]["schema"]["properties"]["rows"]["items"][
+                    "properties"
+                ]
+            ):
+                rows = answer(kw)["rows"]
+                for row in rows:
+                    row["axes"] = dict(zip("abcdef", row.pop("points")))
+                response.output_text = json.dumps({"rows": rows})
+            elif first == sample(12)["title"]:
+                response.status = "incomplete"
+                response.incomplete_details = NS(reason="max_output_tokens")
+                response.usage.output_tokens = kw["max_output_tokens"]
+                response.output_text = "{"
+            elif first in (sample(24)["title"], sample(36)["title"]):
+                rows = answer(kw)["rows"]
+                if first == sample(24)["title"]:
+                    rows[-1]["points"][-1] = 11
+                else:
+                    rows[-1]["category"] = 11
+                response.output_text = json.dumps({"rows": rows})
+            return response
+
+    cl = Mixed()
+    e = ready(tmp_path, cl)
+    items = [sample(i) for i in range(44)]
+    e.screen(items)
+    assert e.mode == "normal" and all("evaluation" in a for a in items)
+    assert sorted(len(json.loads(r["input"])) for r in cl.calls) == [
+        2,
+        6,
+        6,
+        8,
+        12,
+        12,
+        12,
+    ]
+    assert all(r["model"] == LUNA for r in cl.calls)
+    assert {u.get("validation") for u in e.usage} >= {
+        "screen_points",
+        "screen_category",
+        "output_limit",
+    }
+    assert e.balance()["reserved"] == 0
+    assert e.balance()["spent"] == pytest.approx(sum(u["cost"] for u in e.usage))
+    restarted = ready(tmp_path, cl)
+    restarted.screen([sample(i) for i in range(44)])
+    assert restarted.hits == 44 and len(cl.calls) == 7
+
+
+def test_refuse_bad_repair_and_preserve_valid_rows(tmp_path):
+    def bad(req):
+        rows = answer(req)["rows"]
+        rows[-1]["points"][0] = 26
+        return dict(rows=rows)
+
+    cl = Fake(bad)
+    items = [sample(i) for i in range(3)]
+    e = ready(tmp_path, cl)
+    e.screen(items)
+    assert e.mode == "blocked" and len(cl.calls) == 2
+    assert ["evaluation" in a for a in items] == [True, True, False]
+    assert e.balance()["reserved"] == 0
+    e = ready(tmp_path / "limited", Fake(bad), max_calls=1)
+    e.screen([sample()])
+    assert e.mode == "blocked" and len(e.usage) == 1
+
+
 def test_invalid_id_and_capacity(tmp_path):
     cl = Fake(
         lambda req: answer(req) if req["model"] == LUNA else dict(answer(req), key=[99])
@@ -318,7 +394,7 @@ def month(path, articles, issues):
         total += n
         sizes = [min(12, n - k) for k in range(0, n, 12)]
         holds, _ = journal.reserve(
-            LUNA, [(3200 * s + 4200, 245 * s + 80) for s in sizes], articles=n
+            LUNA, [(3200 * s + 4200, 360 * s + 160) for s in sizes], articles=n
         )
         if not holds:
             counts["index"] += 1
