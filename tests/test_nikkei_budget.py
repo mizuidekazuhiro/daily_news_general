@@ -497,3 +497,59 @@ def test_unreconciled_transition_is_index_only_until_jst_rollover(tmp_path):
     _, _, m = compose([sample()], [], new_editor())
     assert m["mode"] == "normal" and len(cl.calls) == 2
     assert 0 < j.snapshot()["remaining"] < 450
+
+
+def test_explicit_prorated_transition(tmp_path):
+    at = [datetime(2026, 12, 19, 9, tzinfo=JST)]
+    client = Fake()
+
+    def editor():
+        e = Editor(tmp_path / "cache", config(), client)
+        e.journal.clock = lambda: at[0]
+        return e
+
+    j = editor().journal
+    j.initialize_frozen("2026-12", exclusive=True)
+    with pytest.raises(ValueError):
+        j.enable_prorated_transition("2026-12")
+    with pytest.raises(ValueError):
+        j.enable_prorated_transition("2027-01", authorized=True)
+    assert j.snapshot()["remaining"] == 0
+    j.enable_prorated_transition("2026-12", authorized=True)
+    assert editor().balance()["remaining"] == 167
+    for i, edition in enumerate(("evening", "morning")):
+        a = sample(i)
+        a["edition"] = edition
+        a["title"] += edition
+        html, _, m = compose([a], [], editor())
+        assert m["mode"] == "normal" and "予算制限" not in html
+        assert m["budget"]["spent"] is None
+        assert m["budget"]["tracked_spend"] > 0 and m["budget"]["reserved"] == 283
+        assert 0 < m["budget"]["remaining"] < 167
+    assert len(client.calls) == 4
+    with pytest.raises(ValueError):
+        j.enable_prorated_transition("2026-12", authorized=True)
+    # Large batch and concurrent processes cannot use the legacy provision.
+    assert not j.reserve(LUNA, [(200000, 2000)] * 50)[0]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        holds = [
+            h
+            for group, _ in pool.map(
+                lambda _: editor().journal.reserve(LUNA, [(200000, 2000)] * 10),
+                range(8),
+            )
+            for h in group
+        ]
+    assert len(holds) == 40
+    balance = j.snapshot()
+    assert (
+        balance["remaining"] >= 0
+        and balance["reserved"] + balance["tracked_spend"] <= 450
+    )
+    assert not editor().journal.reserve(SOL, [(1000, 1000)])[0]
+    at[0] = datetime(2027, 1, 1, 0, tzinfo=JST)
+    assert j.snapshot()["remaining"] == 450 and j.snapshot()["prior_reserve"] == 0
+    with pytest.raises(ValueError):
+        j.authorize(holds[0])
+    with pytest.raises(ValueError):
+        j.enable_prorated_transition("2027-01", authorized=True)

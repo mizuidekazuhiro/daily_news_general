@@ -130,12 +130,52 @@ class Journal:
                 },
             )
             if key == data["start"] and data["imports"] is None:
-                m["frozen"] = True
+                m["frozen"] = "transition_day" not in m
+                if not m["frozen"]:
+                    day = m["transition_day"]
+                    if type(day) is not int or not 1 <= day <= dt.day:
+                        raise ValueError("invalid_transition")
+                    days = calendar.monthrange(dt.year, dt.month)[1]
+                    limit = self._prorated_cap(days, day)
+                    if m["prior_reserve"] != CAP - limit:
+                        raise ValueError("invalid_transition")
+
             yield data, m, key, dt
             db.execute(
                 "update ledger set value=?,checksum=? where id=1",
                 (pack(data), digest(data)),
             )
+
+    def enable_prorated_transition(self, month, *, authorized=False):
+        """One operator action on a frozen ledger. Never reset any spend or holds."""
+        with self.transaction() as (data, m, key, dt):
+            if (
+                authorized is not True
+                or month != key
+                or key != data["start"]
+                or data["imports"] is not None
+                or not m.get("frozen")
+                or m["paid"]
+                or m["articles"]
+                or m["holds"]
+            ):
+                raise ValueError("transition_not_allowed")
+            days = calendar.monthrange(dt.year, dt.month)[1]
+            allowance = self._prorated_cap(days, dt.day)
+            m.update(
+                transition_day=dt.day,
+                prior_reserve=CAP - allowance,
+                frozen=False,
+                approved_at=dt.isoformat(),
+            )
+
+    @staticmethod
+    def _prorated_cap(days, day):
+        return 400 * (days - day + 1) // days * JPY
+
+    @staticmethod
+    def _article_target(m, days):
+        return 4600 * (days - m.get("transition_day", 1) + 1) // days
 
     def reserve(self, model, plans, *, articles=0):
         """Reserve every outstanding Luna batch together, or just one bounded Sol."""
@@ -145,14 +185,19 @@ class Journal:
                 return [], "issue_budget"
             if dt.day == days and dt.hour == 23 and dt.minute >= 50:
                 return [], "month_boundary"
-            available = CAP - m["paid"] - sum(m["holds"].values())
+            available = (
+                CAP - m.get("prior_reserve", 0) - m["paid"] - sum(m["holds"].values())
+            )
             if model == SOL:
                 if len(plans) != 1:
                     raise ValueError("one_issue_only")
                 # Keep the rest of the month's expected screens, including tonight.
                 left = max(
-                    4600 - m["articles"],
-                    (days - dt.day) * max(150, m["articles"] // dt.day)
+                    self._article_target(m, days) - m["articles"],
+                    (days - dt.day)
+                    * max(
+                        150, m["articles"] // (dt.day - m.get("transition_day", 1) + 1)
+                    )
                     + (100 if dt.hour < 14 else 0),
                 )
                 m["future"] = left * cost(LUNA, 1000, 160)
@@ -225,20 +270,31 @@ class Journal:
                     "cap": CAP / JPY,
                     "reason": "unreconciled_transition_month",
                 }
-            pending = sum(m["holds"].values())
+            provision = m.get("prior_reserve", 0)
+            pending = sum(m["holds"].values()) + provision
             used = m["paid"] + pending
             days = calendar.monthrange(dt.year, dt.month)[1]
             future = m.get(
-                "future", max(0, 4600 - m["articles"]) * cost(LUNA, 1000, 160)
+                "future",
+                max(0, self._article_target(m, days) - m["articles"])
+                * cost(LUNA, 1000, 160),
             )
             return {
                 "month": key,
-                "spent": m["paid"] / JPY,
+                "spent": None if provision else m["paid"] / JPY,
+                "tracked_spend": m["paid"] / JPY,
+                "prior_reserve": provision / JPY,
+                "new_limit": (CAP - provision) / JPY,
+                "reason": "authorized_prorated_transition" if provision else "",
                 "reserved": pending / JPY,
                 "remaining": max(0, CAP - used) / JPY,
                 "luna_floor": future / JPY,
+                "projection_scope": "post_cutover" if provision else "month",
                 "projected": (
-                    used + future + (days - dt.day) * 47 * cost(SOL, 6000, 1500) / days
+                    used
+                    - provision
+                    + future
+                    + (days - dt.day) * 47 * cost(SOL, 6000, 1500) / days
                 )
                 / JPY,
                 "basis": BASIS,
