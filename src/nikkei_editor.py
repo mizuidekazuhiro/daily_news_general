@@ -49,7 +49,7 @@ SCREEN = (
     POLICY
     + """
 全IDを各1回。categoryは次の0始まり番号。"""
-    + "/".join(CATEGORIES)
+    + "/".join(f"{i}={name}" for i, name in enumerate(CATEGORIES))
     + """
 pointsは順に経済社会(個別0/国内産業15/世界・全国25)、競争構造(不変0/業界10/再編20)、業務(無関係0/間接10/直接20)、新規性(既報0/追加7/初決定15)、中長期(一過性0/年度5/複数年10)、判断(材料なし0/条件5/行動10)。中間点可。urgentは即時性。whyは主要根拠。actor・region・eventは主体・地域・製品拠点を含む出来事。factは本文の追加事実を含む自然な60〜110字。shortは件名用に主体と変化を18字以内。discoveryは専門外で読む価値と新しさがある時だけ一文。根拠不足は空文字。"""
 )
@@ -75,7 +75,7 @@ def screen_format():
         rows=array(
             obj(
                 i=INT,
-                category=INT,
+                category={"type": "integer", "enum": list(range(len(CATEGORIES)))},
                 points=array(INT),
                 urgent={"type": "boolean"},
                 actor=STR,
@@ -330,7 +330,6 @@ class Editor:
         repair = screen_format()
         props = repair["properties"]["rows"]["items"]["properties"]
         del props["points"]
-        props["category"] = {"type": "integer", "enum": list(range(len(CATEGORIES)))}
         props["axes"] = obj(
             **{
                 k: {"type": "integer", "enum": list(range(v + 1))}

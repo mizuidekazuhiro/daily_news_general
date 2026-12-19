@@ -4,7 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace as NS
 import pytest
 from src.nikkei_budget import Journal, JPY, JST, LUNA, SOL, cost
-from src.nikkei_editor import Editor, config, excerpt, request, digest
+from src.nikkei_editor import CATEGORIES, Editor, config, excerpt, request, digest
 from src.nikkei_briefing import compose
 from src.nikkei_analysis import supported, safe
 from src.nikkei_ranking import rank, History
@@ -187,6 +187,13 @@ def test_screen_batch_recovery(tmp_path):
         12,
     ]
     assert all(r["model"] == LUNA for r in cl.calls)
+    for req in cl.calls:
+        props = req["text"]["format"]["schema"]["properties"]["rows"]["items"][
+            "properties"
+        ]
+        assert props["category"]["enum"] == list(range(len(CATEGORIES)))
+        for i, name in enumerate(CATEGORIES):
+            assert f"{i}={name}" in req["instructions"]
     assert {u.get("validation") for u in e.usage} >= {
         "screen_points",
         "screen_category",
