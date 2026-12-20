@@ -727,3 +727,74 @@ def test_existing_page_failed_refill_counted_once(tmp_path):
             failed,
             fetch,
         )
+
+
+@pytest.mark.parametrize(
+    "problem", ["source_ids", "count", "duplicate_analysis", "unsupported"]
+)
+def test_invalid_annotations_quarantined_after_valid_key(tmp_path, problem):
+    from test_nikkei_budget import answer
+
+    def reply(req):
+        result = answer(req)
+        if req["model"] == SOL:
+            if problem == "source_ids":
+                result["insights"] = [dict(ids=[1, 55], text="裏付けのない記述。")]
+            if problem == "count":
+                result["summary"] = result["summary"] * 4
+            if problem == "duplicate_analysis":
+                result["deep"].append(
+                    dict(i=1, text="追加投資の前に調達条件を確認する。")
+                )
+            if problem == "unsupported":
+                result["deep"] = [dict(i=1, text="追加金額は875億円だ。")]
+        return result
+
+    fake = Fake(reply)
+    html, mail, summary = compose([sample()], [], ready(tmp_path, fake))
+    assert summary["mode"] == "simple" and summary["reason"] == "analysis_unverified"
+    assert summary["trace"]["annotation_error"] == problem
+    assert (
+        summary["top"] == 1
+        and summary["indexed"] == 1
+        and not summary["final_report_gpt_success"]
+    )
+    assert summary["summary"] == summary["insights"] == []
+    assert "簡易版" in html and "検証" in html and sample()["body"] in html
+    assert (
+        "裏付けのない" not in html
+        and "875億" not in html
+        and "Executive Summary" not in html
+    )
+    assert len(fake.calls) == 2
+
+
+def test_bad_selection_still_stops(tmp_path):
+    from test_nikkei_budget import answer
+
+    def reply(req):
+        data = answer(req)
+        if req["model"] == SOL:
+            data["key"] = [1001]
+        return data
+
+    _, _, m = compose([sample()], [], ready(tmp_path, Fake(reply)))
+    assert m["mode"] == "blocked" and m["reason"] == "analysis_failure"
+    assert m["trace"]["selection_error"] == "key_ids"
+
+
+def test_rights_notice_is_not_a_fact():
+    from src.nikkei_analysis import editorial_body
+
+    banner = "企業での記事共有や会議資料への転載・複製、注文印刷などをご希望の方は、リンク先をご覧ください。"
+    original = item(1)
+    annotated = dict(original, body=banner + "\n\n" + original["body"])
+    sample_text, offsets = source_passage(annotated, 850)
+    assert sample_text == original["body"]
+    assert sample_text == annotated["body"][slice(*offsets[0])]
+    features(annotated)
+    features(original)
+    assert annotated["revision"] == original["revision"]
+    assert banner not in grounded_fact(annotated)
+    quoted = "社員は「" + banner + "」と説明した。"
+    assert editorial_body(quoted) == quoted

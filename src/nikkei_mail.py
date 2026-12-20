@@ -171,7 +171,11 @@ def render(items, top, other, day, edition, failed, editor):
         )
     if editor.mode != "normal":
         notice = {
-            "simple": "簡易版　一次評価と事実要約のみ",
+            "simple": (
+                "簡易版　最終分析の検証を通過できなかったため、確認済みの事実のみ掲載します。"
+                if editor.reason == "analysis_unverified"
+                else "簡易版　一次評価と事実要約のみ"
+            ),
             "index": "予算制限・AI分析なし",
             "blocked": "検証用・配信停止",
         }[editor.mode]

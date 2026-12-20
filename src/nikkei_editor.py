@@ -477,7 +477,8 @@ class Editor:
         except (KeyError, TypeError, ValueError):
             self.mode, self.reason = "blocked", "analysis_failure"
             return
-        self.save(key, result)
+        if not self.trace.get("annotation_error"):
+            self.save(key, result)
         return value
 
     def balance(self):

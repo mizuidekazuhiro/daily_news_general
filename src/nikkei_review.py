@@ -12,6 +12,7 @@ PROMPT = (
 keyは判断が変わる順。朝最大15、夕最大7、下限なし。夕は新事実。重大な社会事も残す。基礎研究や用語は主要から外す。
 priorityを外す場合はomitにIDと理由（duplicate既報、unsupported根拠不足、capacity枠、otherその他）。
 deepは最重要keyの1〜3件。変化から商流・資金・与信への経路、反証条件、誰に何を確認するか。記事中に答えがあれば質問しない。
+deepのiはkey内で重複禁止。summaryのidsはkeyから1件以上、insightsのidsはkeyから異なる2件以上。候補順位・記事IDを混同せず見出しの先頭の整数を使い、除外IDや未採用IDを引用しない。
 summaryは変化と意味を合計220字目安。insightsは独立した複数根拠が同じ判断につながる時のみ。各最大3件でidsは根拠。材料なしは空配列。推論は条件付き、発言・留保を保つ。"""
 )
 ITEM = obj(ids=array(INT), text=STR)
@@ -124,6 +125,7 @@ def validate_choice(result, valid, limit, editor):
         or len(set(ids)) != len(ids)
         or any(type(i) != int or i not in valid for i in ids)
     ):
+        editor.trace["selection_error"] = "key_ids"
         raise ValueError("key_ids")
     omissions = {}
     for row in result.get("omit", []):
@@ -135,14 +137,34 @@ def validate_choice(result, valid, limit, editor):
             or i in omissions
             or row["reason"] not in ("duplicate", "unsupported", "capacity", "other")
         ):
+            editor.trace["selection_error"] = "omit_ids"
             raise ValueError("omit_ids")
         omissions[i] = row["reason"]
     editor.trace.update(sol_key=ids, omit=omissions)
+    try:
+        return validate_annotations(result, ids, valid, editor)
+    except ValueError as exc:
+        code = str(exc)
+        if code not in ("source_ids", "count", "duplicate_analysis"):
+            raise
+        editor.trace["annotation_error"] = code
+        if not ids:
+            raise
+        # The selection is independently verified. Discard the entire analysis,
+        # never reuse an invalid citation or label this a successful analysis.
+        editor.rejected += 1
+        return ids, None
+
+
+def validate_annotations(result, ids, valid, editor):
     seen = {clean(a["detail"]["fact"]) for a in valid.values()}
     accepted = {}
     for name in ("deep", "summary", "insights"):
         rows = result[name]
-        if not isinstance(rows, list) or len(rows) > 3:
+        if not isinstance(rows, list):
+            raise ValueError("invalid_section")
+        editor.trace.setdefault("annotation_counts", {})[name] = len(rows)
+        if len(rows) > 3:
             raise ValueError("count")
         accepted[name] = []
         for row in rows:
@@ -154,6 +176,7 @@ def validate_choice(result, valid, limit, editor):
                 or len(refs) < (2 if name == "insights" else 1)
                 or (name == "deep" and refs[0] not in ids)
             ):
+                editor.trace["invalid_section"] = name
                 raise ValueError("source_ids")
             text = row["text"]
             sources = [valid[i]["title"] + "\n" + valid[i]["body"] for i in refs]
@@ -239,7 +262,7 @@ def finalize(editor, items, top, pool):
             top = protect([valid[i] for i in ids], valid, limit, editor)
             final = {a["rank"] for a in top}
             editor.rescues = len(final - initial)
-            for name, entries in accepted.items():
+            for name, entries in (accepted or {}).items():
                 for row in entries:
                     if not set(row["ids"]) <= final:
                         editor.rejected += 1
@@ -262,21 +285,29 @@ def finalize(editor, items, top, pool):
                 or not any(a["detail"].get("analysis") for a in top)
             ):
                 if (
-                    accepted["summary"]
+                    accepted is not None
+                    and accepted["summary"]
                     and accepted["deep"]
                     and set(ids) != final
                     and all(priority(a) and a.get("partial") for a in top)
                 ):
                     editor.mode, editor.reason = "simple", "verified_short_only"
-                    editor.conclusions, editor.insights = [], []
-                    for a in top:
-                        a["detail"].pop("analysis", None)
+                elif (
+                    ids
+                    and all(a.get("evaluation") and a["body"] for a in items)
+                    and (accepted is None or editor.rejected > 0)
+                ):
+                    editor.trace.setdefault("annotation_error", "unsupported")
+                    editor.mode, editor.reason = "simple", "analysis_unverified"
                 else:
                     editor.mode, editor.reason = "blocked", "incomplete_analysis"
     elif editor.mode == "normal" and initial:
         editor.mode, editor.reason = "blocked", "no_supported_facts"
     if editor.mode == "simple":
+        editor.conclusions, editor.insights = [], []
         top = protect(top, valid, limit, editor)
+        for a in top:
+            a["detail"].pop("analysis", None)
     for a in top:
         a.update(
             decision="TOP",

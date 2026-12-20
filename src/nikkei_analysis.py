@@ -108,7 +108,7 @@ def supported(text, source):
 
 def safe(a, text):
     source = a["title"] + "\n" + editorial_body(a["body"])
-    if not supported(text, source):
+    if not supported(text, source) or LEADING_NOTICE.match(text):
         return ""
     if re.search(DENIAL, source) and not re.search(DENIAL, text):
         # Don't turn a disputed claim into an unqualified headline or summary.
@@ -197,6 +197,12 @@ def figures(rows, source):
 
 
 # Offsets always refer to the source (before filtering or normalization).
+# A standalone rights notice can precede the first paragraph. Preserve source
+# positions when stripping it, and never match quoted discussion in the story.
+LEADING_NOTICE = re.compile(
+    r"\A\s*企業での記事共有や会議資料への転載・複製、注文印刷などを"
+    r"ご希望の方は、リンク先をご覧ください。[ \t　]*(?:\r?\n|$)\s*"
+)
 TAIL_NOTICE = re.compile(
     r"(?:^|\n)(?:朝夕刊や電子版ではお伝えしきれない情報をお届けします。|"
     r"日経の記事利用サービス|この記事は会員限定です。|日本経済新聞の電子版。)\s*$"
@@ -228,12 +234,14 @@ REGION = r"海外|国内|アジア|インド|米国|中国|欧州|中南米|中�
 
 
 def editorial_body(text):
-    return TAIL_NOTICE.sub("", text).rstrip()
+    return TAIL_NOTICE.sub("", LEADING_NOTICE.sub("", text)).rstrip()
 
 
 def sentences(text):
     # Do not splice together fragments around an amount or a rebuttal.
     seen = set()
+    notice = LEADING_NOTICE.match(text)
+    offset = notice.end() if notice else 0
     for m in re.finditer(
         r"[^。！？\n]+(?:[。！？]+[」』]?|(?=\n|$))", editorial_body(text)
     ):
@@ -241,7 +249,7 @@ def sentences(text):
         if not line or clean(line) in seen:
             continue
         seen.add(clean(line))
-        start = m.start() + len(m[0]) - len(m[0].lstrip())
+        start = offset + m.start() + len(m[0]) - len(m[0].lstrip())
         yield start, start + len(line), line
 
 
