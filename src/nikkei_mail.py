@@ -78,7 +78,24 @@ def index(items):
     return "".join(parts)
 
 
-def validate(html, items):
+def missing_section(gaps):
+    if not gaps:
+        return ""
+    out = [f'<h3 style="{RULE};font-size:17px">本文未取得・未評価</h3>']
+    for gap in sorted(gaps, key=lambda g: not g["important"]):
+        title = gap["title"]
+        name = (
+            link(gap["url"], title)
+            if title and gap["url"]
+            else escape(title or "見出し不明")
+        )
+        if gap["important"]:
+            name = f"<b>要確認　{name}</b>"
+        out.append(f'<p style="{SMALL}">{name}　{escape(gap["reason"])}</p>')
+    return "".join(out)
+
+
+def validate(html, items, gaps=()):
     check(items)
     soup = BeautifulSoup(html, "html.parser")
     if (
@@ -90,6 +107,12 @@ def validate(html, items):
     links = {a[k] for a in items for k in ("url", "notion_url")}
     for a in items:
         links.update(b["url"] for b in a["past"])
+    for gap in gaps:
+        if gap["url"]:
+            from src.nikkei_ranking import ident
+
+            ident(gap["url"])
+            links.add(gap["url"])
     if any(a.get("href") not in links for a in soup.select("a")):
         raise ValueError("unknown_link")
     rows = soup.select("table.idx tr")
@@ -183,6 +206,8 @@ def render(items, top, other, day, edition, failed, editor):
                 parts.append(f'<div style="{SMALL}">続報</div>')
             if a.get("partial"):
                 parts.append(f'<div style="{SMALL}">原文抜粋</div>')
+            if a.get("delta") and a["delta"] not in d["fact"]:
+                paragraph("前報からの変化　" + a["delta"])
             paragraph(d["fact"])
             if d.get("analysis"):
                 parts.append(f'<div style="{SMALL};font-weight:bold">分析</div>')
@@ -190,7 +215,15 @@ def render(items, top, other, day, edition, failed, editor):
             links = related(a)
             if a["past"] and a["status"] == "UPDATE":
                 b = a["past"][0]
-                links.append(link(b["url"], "前報 " + b["date"]))
+                links.append(
+                    link(
+                        b["url"],
+                        "前報 "
+                        + b["date"]
+                        + (" 朝刊" if b["edition"] == "morning" else " 夕刊")
+                        + ("（索引）" if a.get("prior_exposure") == "index" else ""),
+                    )
+                )
             sources(links)
     if editor.insights:
         parts.append(section(3, "Insights"))
@@ -205,16 +238,26 @@ def render(items, top, other, day, edition, failed, editor):
             )
             paragraph(a["selection"])
             sources(related(a))
+    reminders = [
+        a
+        for a in items
+        if a.get("safety") and a["status"] in ("DUPLICATE", "UNVERIFIED")
+    ]
+    if reminders:
+        sources(
+            ["安全上の再注意（既報）"] + [link(a["url"], a["title"]) for a in reminders]
+        )
     parts.extend(
         [
             CUT,
             index(items),
+            missing_section(editor.gaps),
             TAIL,
             "</div></div><!--[if mso]></td></tr></table><![endif]--></body></html>",
         ]
     )
     html = "".join(parts)
-    validate(html, items)
+    validate(html, items, editor.gaps)
     return html
 
 

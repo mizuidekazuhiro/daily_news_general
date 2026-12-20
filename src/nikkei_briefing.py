@@ -1,16 +1,19 @@
 """Windows report stage and offline replay use exactly the same composer."""
 
+import hashlib
 import json
 import os
+import re
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from src.nikkei_analysis import DISRUPTION, INDUSTRY, SAFETY, TRADE_EVENT
 from src.nikkei_editor import Editor, config
-from src.nikkei_history import get_body, library
+from src.nikkei_history import delivered, get_body, library
 from src.nikkei_local_state import atomic_json
 from src.nikkei_mail import message, render
-from src.nikkei_ranking import History, check, grams, ident, rank
+from src.nikkei_ranking import MAJOR, History, check, grams, ident, rank
 from src.nikkei_review import finalize
 
 
@@ -26,33 +29,51 @@ def compose(items, history, editor, failed=0, load=None):
         for a in history
         if (a["date"], a["edition"] == "evening") < (day, ed == "evening")
     ]
+    start = (date.fromisoformat(day) - timedelta(days=9)).isoformat()
+    past = [dict(p) for p in past if start <= p["date"]]
     for a in items:
-        for key in ("evaluation", "detail", "fallback", "partial", "watch", "reviewed"):
+        for key in (
+            "evaluation",
+            "detail",
+            "fallback",
+            "partial",
+            "watch",
+            "reviewed",
+            "screen_origin",
+            "screen_spans",
+            "review_spans",
+            "fact_spans",
+            "fact_check",
+            "review_reason",
+        ):
             a.pop(key, None)
     editor.screen(items)
     if load and editor.mode not in ("blocked", "index"):
-        # Only same-ID or near-title matches, most recent first. Never scan old bodies.
         from difflib import SequenceMatcher
 
         index = History(past)
-        budget = 12
+        todo = {}
         for a in items:
-            candidates = set(index.by_id[ident(a["url"])])
-            for token in grams(a["title"]):
-                candidates.update(index.index[token])
-            for i in sorted(candidates, key=lambda i: past[i]["date"], reverse=True):
+            same = index.by_id[ident(a["url"])]
+            near = set().union(*(index.index[g] for g in grams(a["title"])))
+            for i in same | near:
                 b = past[i]
+                if b["body"] or b.get("origin") or b.get("mutable"):
+                    continue
                 if (
-                    budget
-                    and not b["body"]
-                    and (
-                        ident(a["url"]) == ident(b["url"])
-                        or SequenceMatcher(None, a["title"], b["title"]).ratio() > 0.8
-                    )
+                    i in same
+                    or SequenceMatcher(None, a["title"], b["title"]).ratio() > 0.8
                 ):
-                    b["body"] = load(b["page_id"])
-                    budget -= 1
-                    break
+                    todo[i] = min(todo.get(i, 1), int(i not in same))
+        for i in sorted(
+            todo,
+            key=lambda i: (
+                todo[i],
+                -date.fromisoformat(past[i]["date"]).toordinal(),
+                i,
+            ),
+        )[:12]:
+            past[i]["body"] = load(past[i]["page_id"])
     top, pool = rank(items, History(past), ed)
     top, other = finalize(editor, items, top, pool)
     html = render(items, top, other, day, ed, failed, editor)
@@ -63,8 +84,10 @@ def compose(items, history, editor, failed=0, load=None):
     screened = sum("evaluation" in a for a in items)
     summary = {
         "version": 2,
-        "ranking_version": 3,
-        "analysis_version": 3,
+        "ranking_version": 4,
+        "analysis_version": 4,
+        "trace": editor.trace,
+        "html_sha256": hashlib.sha256(html.encode()).hexdigest(),
         "issue_date": day,
         "edition": ed,
         "acquired": count + failed,
@@ -136,16 +159,282 @@ def audit(items):
         "fallback",
         "partial",
         "reviewed",
+        "published_at",
+        "source_revision",
+        "revision",
+        "classification",
+        "screen_origin",
+        "screen_spans",
+        "review_spans",
+        "major",
+        "safety",
+        "direct",
+        "fact_check",
+        "fact_spans",
+        "review_reason",
+        "comparison",
+        "prior_exposure",
+        "delta",
     ]
     return {
         a["page_id"]: {
             **{k: a[k] for k in keys if k in a},
+            "article_id": ident(a["url"]),
+            "exposure": "main" if a["decision"].startswith("TOP") else "index",
             "history": [b["page_id"] for b in a["past"]],
+            "previous_issues": [
+                [b["date"], b["edition"], ident(b["url"]), b.get("origin")]
+                for b in a["past"]
+            ],
             "merged_ids": [x["page_id"] for x in a["group"]],
             "body_present": bool(a["body"]),
         }
         for a in items
     }
+
+
+def reconcile(items, scored, links, inventory, failures, fetch, pre_excluded=()):
+    """Join by normalized paper identity. Raw counters may include a reuse + backfill."""
+    day, ed = items[0]["date"], items[0]["edition"]
+
+    def key(row):
+        if (
+            str(row.get("issue_date", day)).replace("-", "") != day.replace("-", "")
+            or row.get("edition", ed) != ed
+        ):
+            raise ValueError("foreign_issue")
+        url = row["url"]
+        paper = re.search(r"/paper/(\d{8})([^/]+)/", url)
+        if paper and (
+            paper[1] != day.replace("-", "")
+            or paper[2] not in (("M101",) if ed == "morning" else ("E101", "M201"))
+        ):
+            raise ValueError("paper_issue_mismatch")
+        return ident(url)
+
+    found = {}
+    repeated = []
+    for row in links:
+        k = key(row)
+        if k in found:
+            repeated.append(k)
+        else:
+            found[k] = row
+    removed = {key(x) for x in pre_excluded}
+    if removed.intersection(found):
+        raise ValueError("conflicting_pre_exclusion")
+    saved = {key(x): x for x in items}
+    if removed.intersection(saved):
+        raise ValueError("excluded_saved")
+    for row in scored:
+        k = key(row)
+        if k not in saved or row["url"] != saved[k]["url"]:
+            raise ValueError("scored_mismatch")
+    ok = {"existing_in_notion", "fetched_new", "backfilled_existing"}
+    stages = {}
+    errors = {}
+    failed_backfills = set()
+    excluded = set()
+    seen_rows = set()
+    repeated_stage = set()
+    for row in inventory:
+        k = key(row)
+        if k in repeated_stage:
+            raise ValueError("duplicate_inventory")
+        if k in seen_rows and not (
+            k in stages
+            and {stages[k], row.get("status")}
+            == {"existing_in_notion", "backfilled_existing"}
+        ):
+            raise ValueError("duplicate_inventory")
+        if k in seen_rows:
+            repeated_stage.add(k)
+        seen_rows.add(k)
+        status = row.get("status", "")
+        if status in ok:
+            if k not in saved or row["url"] != saved[k]["url"]:
+                raise ValueError("inventory_mismatch")
+            if (
+                row.get("page_id")
+                and row["page_id"].replace("-", "").lower()
+                != saved[k]["page_id"].replace("-", "").lower()
+            ):
+                raise ValueError("inventory_page_mismatch")
+            if k in stages:
+                if {stages[k], status} != {"existing_in_notion", "backfilled_existing"}:
+                    raise ValueError("duplicate_inventory")
+                status = "backfilled_existing"
+            stages[k] = status
+            # The Windows fetcher retains the saved page on a failed body refill.
+            # Count the failed attempt but do not create a second article.
+            if row.get("source") == "fetch_failed":
+                if (
+                    status != "existing_in_notion"
+                    or not row.get("page_id")
+                    or not row.get("fetch_status", "").startswith("failed_")
+                    or saved[k]["body"]
+                ):
+                    raise ValueError("ambiguous_attempt")
+                failed_backfills.add(k)
+                errors[k] = row
+        elif (
+            row.get("source") == "fetch_failed"
+            or status.startswith("failed")
+            or row.get("failure_reason")
+        ):
+            errors[k] = row
+        elif status == "excluded":
+            excluded.add(k)
+    if not inventory or not {key(x) for x in scored} <= set(stages):
+        raise ValueError("missing_inventory")
+    if set(stages) != set(saved):
+        raise ValueError("inventory_mismatch")
+    for row in failures:
+        if not row.get("url"):
+            continue
+        k = key(row)
+        if row.get("status") == "excluded":
+            excluded.add(k)
+        elif (
+            row.get("status") == "failed"
+            or row.get("failure_reason")
+            or row.get("source") == "fetch_failed"
+        ):
+            if (
+                k in failed_backfills
+                and row.get("page_id")
+                and row["page_id"].replace("-", "").lower()
+                != saved[k]["page_id"].replace("-", "").lower()
+            ):
+                raise ValueError("inventory_page_mismatch")
+            errors[k] = {**errors.get(k, {}), **row}
+    if found and not (set(stages) | set(errors) | excluded) <= set(found):
+        raise ValueError("links_mismatch")
+    total = fetch["fetch_failed_count"]
+    from_inventory = sum(x.get("source") == "fetch_failed" for x in inventory)
+    if from_inventory and from_inventory != total:
+        raise ValueError("fetch_count_mismatch")
+    if links and fetch.get("raw_article_count", len(links)) != len(links):
+        raise ValueError("raw_count_mismatch")
+    if type(total) != int or total < 0 or (errors and len(errors) != total):
+        raise ValueError("fetch_count_mismatch")
+    if (set(errors) & set(saved)) != failed_backfills or excluded & (
+        set(errors) | set(saved)
+    ):
+        raise ValueError("ambiguous_attempt")
+    remainder = set(found) - set(stages) - set(errors) - excluded
+    untried = fetch.get("remaining_unattempted_count")
+    if untried is not None and (
+        type(untried) != int or untried < 0 or (found and untried > len(remainder))
+    ):
+        raise ValueError("unattempted_count")
+    known_untried = sorted(remainder) if len(remainder) == untried else []
+    gaps = []
+    for k in sorted(set(errors) | remainder):
+        x = errors.get(k, {})
+        row = found.get(k, x)
+        title = row.get("title") or x.get("source_title") or x.get("title") or ""
+        code = (
+            x.get("failure_reason")
+            or x.get("reason")
+            or x.get("fetch_status")
+            or x.get("status", "")
+        )
+        if code.startswith("failed_"):
+            code = code[7:]
+        why = {
+            "empty_body": "本文なし",
+            "too_short": "本文不足",
+            "timeout": "時間切れ",
+            "TimeoutError": "時間切れ",
+            "login_wall": "認証が必要",
+            "paid_wall": "閲覧制限",
+            "access_denied": "アクセス制限",
+        }.get(
+            code,
+            "取得失敗・理由不明"
+            if k in errors
+            else "未試行"
+            if k in known_untried
+            else "取得状況不明",
+        )
+        verified = row.get("url", "") if k in found or k in errors else ""
+        gaps.append(
+            dict(
+                title=title,
+                url=verified,
+                reason=("保存済み・本文補完失敗・" if k in failed_backfills else "")
+                + why,
+                important=bool(
+                    re.search(
+                        MAJOR
+                        + "|"
+                        + INDUSTRY
+                        + "|"
+                        + TRADE_EVENT
+                        + "|"
+                        + DISRUPTION
+                        + "|"
+                        + SAFETY,
+                        title,
+                    )
+                ),
+            )
+        )
+    if total and not errors:
+        gaps.append(
+            dict(
+                title="",
+                url="",
+                reason=f"取得失敗{total}件・個別明細なし",
+                important=False,
+            )
+        )
+    if untried and not known_untried:
+        gaps.append(
+            dict(
+                title="",
+                url="",
+                reason=f"未試行{untried}件・個別対応不明",
+                important=False,
+            )
+        )
+    for k, x in saved.items():
+        if not x["body"] and k not in failed_backfills:
+            gaps.append(
+                dict(
+                    title=x["title"],
+                    url="",
+                    reason="保存済み・本文棄却",
+                    important=False,
+                )
+            )
+    trace = dict(
+        links=list(found),
+        pre_excluded=sorted(removed),
+        gaps=gaps,
+        link_duplicates=repeated,
+        excluded=sorted(excluded),
+        stages=stages,
+        reused=[k for k, v in stages.items() if v == "existing_in_notion"],
+        backfilled=[k for k, v in stages.items() if v == "backfilled_existing"],
+        failed=list(errors),
+        failed_backfills=sorted(failed_backfills),
+        unattempted=known_untried,
+        unresolved=sorted(remainder - set(known_untried)),
+        counts={
+            k: fetch.get(k)
+            for k in (
+                "raw_article_count",
+                "pre_excluded_count",
+                "existing_url_skip_count",
+                "attempted_count",
+                "remaining_unattempted_count",
+                "fetch_failed_count",
+            )
+        },
+    )
+    return trace, gaps
 
 
 def run_stage(logs, scored):
@@ -176,46 +465,37 @@ def run_stage(logs, scored):
     def read(name):
         return json.loads((logs / name).read_text(encoding="utf8"))
 
-    failed = read("nikkei_fetch_summary.json")["fetch_failed_count"]
-    inventory = read("nikkei_issue_run_inventory.json")
-    saved = {a["url"]: a for a in items}
-    for row in inventory:
-        if (
-            row["status"]
-            in ("fetched_new", "backfilled_existing", "existing_in_notion")
-            and row["url"] not in saved
-        ):
-            raise ValueError("inventory_mismatch")
-    if (
-        any(x.get("source") == "fetch_failed" for x in inventory)
-        and sum(x.get("source") == "fetch_failed" for x in inventory) != failed
-    ):
-        raise ValueError("fetch_count_mismatch")
-    if not inventory or not {a["url"] for a in scored}.issubset(
-        {r["url"] for r in inventory}
-    ):
-        raise ValueError("missing_inventory")
-    if len({row["url"] for row in inventory}) != len(inventory):
-        raise ValueError("duplicate_inventory")
-    for row in inventory:
-        if (
-            row["url"] in saved
-            and row.get("page_id")
-            and row["page_id"].replace("-", "").lower()
-            != saved[row["url"]]["page_id"].replace("-", "").lower()
-        ):
-            raise ValueError("inventory_page_mismatch")
-    if set(saved) != {
-        r["url"]
-        for r in inventory
-        if r["status"] in ("fetched_new", "backfilled_existing", "existing_in_notion")
-    }:
-        raise ValueError("inventory_mismatch")
+    def optional(name):
+        return read(name) if (logs / name).exists() else []
+
+    fetch = read("nikkei_fetch_summary.json")
+    failed = fetch["fetch_failed_count"]
+    capture, editor.gaps = reconcile(
+        items,
+        scored,
+        optional("nikkei_issue_article_links.json"),
+        read("nikkei_issue_run_inventory.json"),
+        optional("nikkei_articles_failed.json"),
+        fetch,
+        optional("nikkei_issue_excluded_links.json"),
+    )
+    past, coverage = delivered(state, day, ed, past)
     if failed < 0 or failed > max(2, len(items) // 8):
         raise ValueError("excessive_fetch_failures")
     if not any(a["body"] for a in items):
         raise ValueError("no_bodies")
-    html, _mail, summary = compose(items, past, editor, failed, load=get_body)
+    unsaved = failed - len(capture["failed_backfills"])
+    html, _mail, summary = compose(items, past, editor, unsaved, load=get_body)
+    capture.update(
+        evaluated=[ident(a["url"]) for a in items if a.get("evaluation") and a["body"]],
+        title_only=[
+            ident(a["url"]) for a in items if a.get("evaluation") and not a["body"]
+        ],
+        main=[ident(a["url"]) for a in items if a["decision"].startswith("TOP")],
+        index=[ident(a["url"]) for a in items],
+        rejected=[ident(a["url"]) for a in items if not a["body"]],
+    )
+    summary.update(capture=capture, history_coverage=coverage)
     private = state / "briefing" / f"{ed}-{stamp}.json"
     atomic_json(private, {"summary": summary, "articles": audit(items)})
     if summary["mode"] == "blocked":
