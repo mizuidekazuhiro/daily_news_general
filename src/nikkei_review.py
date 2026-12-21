@@ -294,7 +294,8 @@ def finalize(editor, items, top, pool):
                     editor.mode, editor.reason = "simple", "verified_short_only"
                 elif (
                     ids
-                    and all(a.get("evaluation") and a["body"] for a in items)
+                    and all(a.get("evaluation") for a in items)
+                    and all(a["body"] and a["detail"]["fact"] for a in top)
                     and (accepted is None or editor.rejected > 0)
                 ):
                     editor.trace.setdefault("annotation_error", "unsupported")

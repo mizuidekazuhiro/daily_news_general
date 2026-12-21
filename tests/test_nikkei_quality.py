@@ -783,6 +783,27 @@ def test_bad_selection_still_stops(tmp_path):
     assert m["trace"]["selection_error"] == "key_ids"
 
 
+def test_verified_simple_report_keeps_unavailable_unselected_article_in_index(tmp_path):
+    from test_nikkei_budget import answer
+
+    def reply(req):
+        result = answer(req)
+        if req["model"] == LUNA:
+            for row in result["rows"]:
+                if row["i"] == 1:
+                    row.update(points=[0, 0, 0, 0, 0, 0], urgent=False,
+                               fact="", short="", actor="", event="", why="見出しのみ")
+        else:
+            result["deep"] = [dict(i=1, text="追加金額は875億円だ。")]
+        return result
+
+    missing = dict(sample(1), title="地域の工芸展", body="")
+    html, _, report = compose([sample(), missing], [], ready(tmp_path, Fake(reply)))
+    assert report["mode"] == "simple" and report["reason"] == "analysis_unverified"
+    assert report["indexed"] == 2 and report["body_failed"] == 1
+    assert report["top"] == 1 and "875億" not in html
+
+
 def test_rights_notice_is_not_a_fact():
     from src.nikkei_analysis import editorial_body
 
