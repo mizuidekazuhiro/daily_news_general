@@ -173,10 +173,14 @@ def render(items, top, other, day, edition, failed, editor):
         notice = {
             "simple": (
                 "簡易版　最終分析の検証を通過できなかったため、確認済みの事実のみ掲載します。"
-                if editor.reason == "analysis_unverified"
+                if editor.reason in ("analysis_unverified", "analysis_failure", "incomplete_analysis", "top_body_unavailable")
                 else "簡易版　一次評価と事実要約のみ"
             ),
-            "index": "予算制限・AI分析なし",
+            "index": (
+                "予算制限・AI分析なし"
+                if editor.reason == "issue_budget"
+                else "索引版　分析を完了できなかったため、取得済みの記事と原文リンクを掲載します。"
+            ),
             "blocked": "検証用・配信停止",
         }[editor.mode]
         parts.append(f'<p style="{TEXT}">{notice}</p>')

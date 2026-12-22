@@ -804,6 +804,77 @@ def test_verified_simple_report_keeps_unavailable_unselected_article_in_index(tm
     assert report["top"] == 1 and "875億" not in html
 
 
+@pytest.mark.parametrize("failure", ["analysis", "screen", "body"])
+def test_delivery_keeps_saved_articles_when_editorial_checks_fail(tmp_path, failure):
+    from test_nikkei_budget import answer
+
+    def reply(req):
+        if failure == "screen":
+            return "{}"
+        result = answer(req)
+        if req["model"] == SOL:
+            result["key"] = [1001]
+        return result
+
+    row = sample()
+    if failure == "body":
+        row["body"] = ""
+    client = Fake(reply)
+    html, mail, summary = compose([row], [], ready(tmp_path, client), delivery=True)
+    assert summary["mode"] in ("simple", "index")
+    assert summary["fallback_used"] and not summary["final_report_gpt_success"]
+    assert summary["indexed"] == 1 and row["url"] in html
+    assert "配信停止" not in html and mail.get_body(("plain",))
+    if failure == "body":
+        assert summary["body_failed"] == 1 and not client.calls
+
+
+def test_report_stage_delivers_when_body_coverage_is_low(tmp_path, monkeypatch):
+    from src import nikkei_briefing as stage
+
+    state = tmp_path / "state"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (tmp_path / ".migration-private").touch()
+    (state / "briefing").mkdir(parents=True)
+    IssueStore(state)
+    stamp = DAY.replace("-", "")
+    a = dict(sample(0), date=DAY, issue_date=stamp, body="")
+    monkeypatch.setenv("NIKKEI_TARGET_DATE", stamp)
+    monkeypatch.setenv("NIKKEI_LOCAL_STATE", str(state))
+    monkeypatch.setenv("NIKKEI_SEND_FINAL_REPORT_MAIL", "false")
+    monkeypatch.setenv("NIKKEI_EDITION", a["edition"])
+    monkeypatch.setattr(stage, "config", lambda: {"enabled": True, "history_days": 9})
+    monkeypatch.setattr(stage, "library", lambda *args: ([a], []))
+    editor = ready(tmp_path / "cache", Fake())
+    monkeypatch.setattr(stage, "Editor", lambda *args, **kw: editor)
+    for name, val in {
+        "issue_article_links": [a],
+        "issue_run_inventory": [dict(a, status="existing_in_notion")],
+        "fetch_summary": {"fetch_failed_count": 0},
+    }.items():
+        (logs / f"nikkei_{name}.json").write_text(json.dumps(val), encoding="utf8")
+
+    assert stage.run_stage(logs, [a]) == 0
+    summary = json.loads((logs / "nikkei_final_report_summary.json").read_text(encoding="utf8"))
+    assert summary["mode"] == "index" and summary["body_failed"] == 1
+    assert summary["verified_reduction"] and summary["indexed"] == 1
+    assert not editor.client.calls
+
+
+def test_delivery_keeps_index_if_screen_cache_cannot_be_read(tmp_path, monkeypatch):
+    editor = ready(tmp_path, Fake())
+
+    def invalid_cache(_items):
+        raise ValueError("screen_schema")
+
+    monkeypatch.setattr(editor, "screen", invalid_cache)
+    html, _, summary = compose([sample()], [], editor, delivery=True)
+    assert summary["mode"] == "index" and summary["reason"] == "screen_failure"
+    assert summary["indexed"] == 1 and "配信停止" not in html
+    assert not editor.client.calls
+
+
 def test_rights_notice_is_not_a_fact():
     from src.nikkei_analysis import editorial_body
 

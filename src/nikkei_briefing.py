@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -17,7 +18,7 @@ from src.nikkei_ranking import MAJOR, History, check, grams, ident, rank
 from src.nikkei_review import finalize
 
 
-def compose(items, history, editor, failed=0, load=None):
+def compose(items, history, editor, failed=0, load=None, *, delivery=False):
     check(items)
     day, ed = items[0]["date"], items[0]["edition"]
     if ed not in ("morning", "evening") or any(
@@ -47,7 +48,15 @@ def compose(items, history, editor, failed=0, load=None):
             "review_reason",
         ):
             a.pop(key, None)
-    editor.screen(items)
+    if delivery and not any(a["body"] for a in items):
+        editor.mode, editor.reason = "index", "no_bodies"
+    else:
+        try:
+            editor.screen(items)
+        except (ValueError, TypeError, KeyError, sqlite3.Error):
+            if not delivery:
+                raise
+            editor.mode, editor.reason = "blocked", "screen_failure"
     if load and editor.mode not in ("blocked", "index"):
         from difflib import SequenceMatcher
 
@@ -75,7 +84,27 @@ def compose(items, history, editor, failed=0, load=None):
         )[:12]:
             past[i]["body"] = load(past[i]["page_id"])
     top, pool = rank(items, History(past), ed)
-    top, other = finalize(editor, items, top, pool)
+    try:
+        top, other = finalize(editor, items, top, pool)
+    except (ValueError, TypeError, KeyError, sqlite3.Error):
+        if not delivery:
+            raise
+        editor.mode, editor.reason = "blocked", "analysis_failure"
+        top, other = [], []
+    if delivery and editor.mode == "blocked":
+        # A report can still be delivered from the confirmed issue even if
+        # its editorial analysis failed. Do not reuse rejected commentary.
+        editor.conclusions, editor.insights = [], []
+        if top and all(a.get("body") and a.get("detail", {}).get("fact") for a in top):
+            editor.mode = "simple"
+            for a in top + other:
+                a["detail"].pop("analysis", None)
+        else:
+            editor.mode = "index"
+            top, other = [], []
+            for a in items:
+                a["decision"] = "索引"
+            editor.trace["final_key"] = []
     html = render(items, top, other, day, ed, failed, editor)
 
     mail = message(html, editor.cfg["inline_bytes"])
@@ -480,12 +509,8 @@ def run_stage(logs, scored):
         optional("nikkei_issue_excluded_links.json"),
     )
     past, coverage = delivered(state, day, ed, past)
-    if failed < 0 or failed > max(2, len(items) // 8):
-        raise ValueError("excessive_fetch_failures")
-    if not any(a["body"] for a in items):
-        raise ValueError("no_bodies")
     unsaved = failed - len(capture["failed_backfills"])
-    html, _mail, summary = compose(items, past, editor, unsaved, load=get_body)
+    html, _mail, summary = compose(items, past, editor, unsaved, load=get_body, delivery=True)
     capture.update(
         evaluated=[ident(a["url"]) for a in items if a.get("evaluation") and a["body"]],
         title_only=[
@@ -495,22 +520,10 @@ def run_stage(logs, scored):
         index=[ident(a["url"]) for a in items],
         rejected=[ident(a["url"]) for a in items if not a["body"]],
     )
-    summary.update(capture=capture, history_coverage=coverage)
+    summary.update(capture=capture, history_coverage=coverage,
+                   verified_reduction=summary["mode"] in ("simple", "index"))
     private = state / "briefing" / f"{ed}-{stamp}.json"
     atomic_json(private, {"summary": summary, "articles": audit(items)})
-    if summary["mode"] == "blocked":
-        raise ValueError(summary["reason"])
-    if summary["mode"] != "index" and (
-        not summary["screened"]
-        or summary["unclassified"]
-        or summary["screened"] < 0.9 * len(items)
-    ):
-        raise ValueError("coverage_failed")
-    if any(not a.get("body") and a["decision"] == "TOP" for a in items):
-        raise ValueError("top_body_unavailable")
-    if summary["body_failed"] > max(2, len(items) // 8):
-        raise ValueError("insufficient_bodies")
-    summary["verified_reduction"] = summary["mode"] in ("simple", "index")
     (logs / "nikkei_final_report.html").write_bytes(html.encode())
     atomic_json(logs / "nikkei_final_report_summary.json", summary)
     return 0
