@@ -1,0 +1,14 @@
+{
+  "enabled": false,
+  "screen": "gpt-6-luna",
+  "analysis": "gpt-6.2-sol",
+  "batch": 12,
+  "workers": 2,
+  "screen_chars": 850,
+  "analysis_chars": 5600,
+  "history_days": 9,
+  "cache_days": 21,
+  "max_calls": 36,
+  "max_output_tokens": 8000,
+  "inline_bytes": 94000
+}

@@ -16,6 +16,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 from src.nikkei_scoring_inputs import headline_for_article, article_type_exclusion
+from src.classifiers.saved_article_classification import classify_article
 
 load_dotenv()
 
@@ -408,6 +409,10 @@ def main() -> int:
 
     articles = dedupe_articles(fetched_articles + existing_articles)
     scored = [score_article(a, rules, min_report_score) for a in articles]
+    if env_bool("ARTICLE_CLASSIFICATION_ENABLED", "false"):
+        for article in scored:
+            body = clean_text_for_scoring(str(article.get("text") or "")) if article["body_used_for_scoring"] else ""
+            article["saved_article_classification"] = classify_article(article["source_title"], body).as_record()
     scored.sort(key=lambda x: (x.get("exclude_candidate", False), -float(x.get("importance_score", 0)), -int(x.get("priority", 0)), -int(x.get("text_length", 0))))
 
     selected, cutoff_score, selection_mode_used = select_report_articles(
